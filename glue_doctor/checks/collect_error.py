@@ -20,8 +20,14 @@ _S3_HINT = (
 )
 _CATALOG_HINT = (
     "Grant glue:GetDatabases, glue:GetTables, glue:BatchGetTableOptimizer and "
-    "glue:ListTableOptimizerRuns, or set [checks.iceberg-optimizer-suspended] enabled = false; "
+    "glue:ListTableOptimizerRuns (with Lake Formation, also the DESCRIBE permission on the "
+    "database or table), or set [checks.iceberg-optimizer-suspended] enabled = false; "
     "the audit of this resource is incomplete"
+)
+_SCAN_HINT = (
+    "An unexpected error stopped the catalog scan; retry, and report it at "
+    "https://github.com/vinpereira/glue-doctor/issues if it persists. The audit of this "
+    "resource is incomplete"
 )
 _GENERIC_HINT = (
     "Grant the missing read permission or retry; the audit of this resource is incomplete"
@@ -34,6 +40,8 @@ class NoParams:
 
 
 def _hint(issue: CollectIssue) -> str:
+    if issue.operation == "CatalogScan":
+        return _SCAN_HINT
     if issue.code in _DENIED:
         if issue.operation == "GetBucketLifecycleConfiguration":
             return _S3_HINT

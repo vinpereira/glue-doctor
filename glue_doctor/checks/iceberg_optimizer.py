@@ -79,16 +79,23 @@ def check_optimizer(optimizer: OptimizerSnapshot, params: OptimizerParams) -> li
         and run.age_days is not None
         and run.age_days > params.stale_days
     ):
+        if run.event_type in ("in_progress", "starting"):
+            message = (
+                f"{kind} optimizer on {optimizer.resource}: the last run started "
+                f"{run.age_days} days ago and has not completed"
+            )
+        else:
+            message = (
+                f"{kind} optimizer on {optimizer.resource}: no run for {run.age_days} days "
+                "(it normally runs daily)"
+            )
         return [
             Finding(
                 check_id=CHECK_ID,
                 severity=Severity.WARNING,
                 resource_type="table",
                 resource=optimizer.resource,
-                message=(
-                    f"{kind} optimizer on {optimizer.resource}: no run for {run.age_days} days "
-                    "(it normally runs daily)"
-                ),
+                message=message,
                 remediation=_REMEDIATION,
                 evidence=_evidence(optimizer, "no-recent-run"),
             )

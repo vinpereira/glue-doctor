@@ -136,6 +136,14 @@ def test_a_failure_streak_wins_over_the_stale_rule():
     assert finding.evidence["reason"] == "last-run-failed"
 
 
+@pytest.mark.parametrize("event", ["in_progress", "starting"])
+def test_a_run_stuck_in_progress_is_not_described_as_no_run(event):
+    [finding] = run(make_optimizer("retention", last_event=event, age_days=20))
+    assert finding.evidence["reason"] == "no-recent-run"
+    assert "started 20 days ago and has not completed" in finding.message
+    assert "no run for" not in finding.message
+
+
 # --- what is never reported -----------------------------------------------------------------
 
 

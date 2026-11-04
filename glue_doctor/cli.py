@@ -23,8 +23,9 @@ from glue_doctor.runner import exit_code_for, run_checks
 
 def _checks_epilog() -> str:
     lines = ["\b", "Checks:"]
+    width = max(len(spec.id) for spec in REGISTRY.values())
     for spec in REGISTRY.values():
-        lines.append(f"  {spec.id:<22} [{spec.default_severity.value}] {spec.description}")
+        lines.append(f"  {spec.id:<{width}} [{spec.default_severity.value}] {spec.description}")
     return "\n".join(lines)
 
 
@@ -70,7 +71,7 @@ def cli() -> None:
 )
 @click.pass_context
 def audit(ctx, config_path, region, profile, fmt, fail_on, jobs, no_catalog):
-    """Audit the AWS Glue jobs of one account and region (read-only).
+    """Audit the AWS Glue jobs and Iceberg table optimizers of one account and region (read-only).
 
     Exit codes: 0 no finding at or above --fail-on, 1 findings, 2 usage or config error,
     3 audit impossible (for example missing credentials) or internal error.
@@ -114,15 +115,18 @@ def _run_audit(config_path, region, profile, fmt, fail_on, jobs, no_catalog) -> 
     except AuditAborted as exc:
         click.echo(f"Error: {exc}", err=True)
         return 3
-    if not snapshots:
-        click.echo(
-            "Warning: no jobs were audited; check --job/include patterns and the region",
-            err=True,
-        )
     catalog = None
     if needs_catalog(config) and not no_catalog:
         catalog = collect_catalog(
-            aws.client, config.database_selected, optimizer_min_failures(config)
+            aws.client,
+            config.database_selected,
+            optimizer_min_failures(config),
+            default_catalog_id=aws.account_id,
+        )
+    if not snapshots and not (catalog and catalog.tables_audited):
+        click.echo(
+            "Warning: no jobs were audited; check --job/include patterns and the region",
+            err=True,
         )
     result = run_checks(snapshots, config, date.today(), catalog=catalog)
     for warning in result.warnings:

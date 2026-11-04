@@ -1,4 +1,5 @@
 import fnmatch
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import date
@@ -31,6 +32,19 @@ def _matching(finding: Finding, suppressions: Sequence[Suppression]) -> list[Sup
     ]
 
 
+def _identity(finding: Finding) -> tuple:
+    """Two findings with the same identity say exactly the same thing to the reader."""
+    evidence = json.dumps(finding.evidence, sort_keys=True, default=str)
+    return (
+        finding.check_id,
+        finding.severity,
+        finding.resource_type,
+        finding.resource,
+        finding.message,
+        evidence,
+    )
+
+
 def _subjects(spec, snapshots, catalog):
     optimizers = list(catalog.optimizers) if catalog else []
     scopes = list(catalog.scopes) if catalog else []
@@ -50,6 +64,7 @@ def run_checks(
     findings: list[Finding] = []
     suppressed: list[SuppressedFinding] = []
     expired_hits: set[Suppression] = set()
+    seen: set[tuple] = set()
 
     for check_id, spec in REGISTRY.items():
         settings = config.checks[check_id]
@@ -59,6 +74,9 @@ def run_checks(
             for finding in spec.run(subject, settings.params):
                 if settings.severity is not None:
                     finding = replace(finding, severity=settings.severity)
+                if _identity(finding) in seen:
+                    continue
+                seen.add(_identity(finding))
                 matches = _matching(finding, config.suppressions)
                 active = [s for s in matches if s.until is None or today <= s.until]
                 if active:

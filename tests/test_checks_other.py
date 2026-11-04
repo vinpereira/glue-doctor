@@ -185,6 +185,20 @@ def test_collect_error_for_a_table_snapshot():
     assert "glue:BatchGetTableOptimizer" in finding.remediation
 
 
+def test_catalog_denial_hint_mentions_lake_formation():
+    issue = CollectIssue("GetTables", "AccessDeniedException", "example_db")
+    [finding] = check_collect_error(CatalogScope("example_db", (issue,)), NoParams())
+    assert "glue:GetTables" in finding.remediation
+    assert "Lake Formation" in finding.remediation
+
+
+def test_unexpected_catalog_scan_error_gets_its_own_hint():
+    issue = CollectIssue("CatalogScan", "KeyError", "catalog")
+    [finding] = check_collect_error(CatalogScope("catalog", (issue,)), NoParams())
+    assert "unexpected" in finding.remediation.lower()
+    assert "Grant" not in finding.remediation
+
+
 def test_collect_error_for_a_catalog_scope():
     issue = CollectIssue("GetTables", "AccessDeniedException", "example_db")
     [finding] = check_collect_error(CatalogScope("example_db", (issue,)), NoParams())

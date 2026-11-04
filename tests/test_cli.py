@@ -7,6 +7,7 @@ import pytest
 from click.testing import CliRunner
 
 from glue_doctor import cli as cli_module
+from glue_doctor.checks import REGISTRY
 from glue_doctor.cli import cli
 from glue_doctor.collector import AuditAborted, AwsContext, ReadOnlyViolation
 from glue_doctor.models import (
@@ -34,8 +35,9 @@ def fake_aws(monkeypatch):
             seen["filter"], seen["wanted"], seen["s3_client"] = job_filter, wanted_runs, s3_client
             return snapshots
 
-        def fake_catalog(client, database_filter, min_failures, now=None):
+        def fake_catalog(client, database_filter, min_failures, now=None, default_catalog_id=None):
             seen["database_filter"], seen["min_failures"] = database_filter, min_failures
+            seen["default_catalog_id"] = default_catalog_id
             seen["catalog_called"] = True
             return catalog or CatalogSnapshot((), (), 0)
 
@@ -356,6 +358,30 @@ def test_catalog_is_only_scanned_when_the_check_is_enabled(fake_aws, tmp_path):
     )
     audit()
     assert seen["catalog_called"] is False
+
+
+def test_account_id_is_the_default_catalog_id(fake_aws):
+    seen = fake_aws([make_job(runs=())])
+    assert audit().exit_code == 0
+    assert seen["default_catalog_id"] == "123456789012"
+
+
+def test_no_jobs_warning_is_not_shown_when_tables_were_audited(fake_aws):
+    healthy = make_optimizer("retention", age_days=1)
+    fake_aws([], catalog=CatalogSnapshot((healthy,), (), 3))
+    result = audit()
+    assert result.exit_code == 0
+    assert "no jobs" not in result.stderr.lower()
+
+
+def test_epilog_columns_line_up_for_every_check_id():
+    lines = [line for line in cli_module._checks_epilog().splitlines() if line.startswith("  ")]
+    assert len(lines) == len(REGISTRY)
+    assert len({line.index("[") for line in lines}) == 1
+
+
+def test_audit_docstring_mentions_optimizers():
+    assert "optimizer" in cli_module.audit.help.lower()
 
 
 def test_no_catalog_flag_skips_the_catalog_scan_and_keeps_job_findings(fake_aws):

@@ -303,7 +303,7 @@ def _list_databases(client: Any) -> list[dict[str, Any]]:
 
 
 def _iceberg_tables(
-    client: Any, database: dict[str, Any]
+    client: Any, database: dict[str, Any], default_catalog_id: str | None = None
 ) -> tuple[list[tuple[str, str, str | None]], CollectIssue | None]:
     """The Iceberg tables of one database as (database, table, catalog id), or the read failure."""
     name = database["Name"]
@@ -312,7 +312,9 @@ def _iceberg_tables(
         for page in client.get_paginator("get_tables").paginate(DatabaseName=name):
             for table in page["TableList"]:
                 if (table.get("Parameters") or {}).get("table_type", "").upper() == "ICEBERG":
-                    catalog_id = table.get("CatalogId") or database.get("CatalogId")
+                    catalog_id = (
+                        table.get("CatalogId") or database.get("CatalogId") or default_catalog_id
+                    )
                     found.append((name, table["Name"], catalog_id))
     except (BotoCoreError, ClientError) as exc:
         return [], _issue("GetTables", exc, name)
@@ -378,10 +380,11 @@ def _history(
 ) -> OptimizerSnapshot:
     """Read the run history of a failing optimizer; the API ordering is not trusted."""
     try:
+        owner = {"CatalogId": catalog_id} if catalog_id else {}
         runs = [
             run
             for page in client.get_paginator("list_table_optimizer_runs").paginate(
-                CatalogId=catalog_id,
+                **owner,
                 DatabaseName=optimizer.database,
                 TableName=optimizer.table,
                 Type=optimizer.optimizer_type,
@@ -410,8 +413,29 @@ def collect_catalog(
     database_filter: Callable[[str], bool],
     min_failures: int,
     now: datetime | None = None,
+    default_catalog_id: str | None = None,
 ) -> CatalogSnapshot:
-    """Scan the Data Catalog for Iceberg tables and read their configured optimizers."""
+    """Scan the Data Catalog for Iceberg tables and read their configured optimizers.
+
+    An unexpected error becomes a catalog issue, so the job results already collected are kept.
+    A read-only guard violation is never swallowed.
+    """
+    try:
+        return _scan_catalog(client, database_filter, min_failures, now, default_catalog_id)
+    except ReadOnlyViolation:
+        raise
+    except Exception as exc:
+        issue = CollectIssue("CatalogScan", type(exc).__name__, "catalog")
+        return CatalogSnapshot((), _merge_scopes([issue]), 0)
+
+
+def _scan_catalog(
+    client: Any,
+    database_filter: Callable[[str], bool],
+    min_failures: int,
+    now: datetime | None,
+    default_catalog_id: str | None,
+) -> CatalogSnapshot:
     now = now or datetime.now(UTC)
     limit = max(min_failures, HISTORY_FLOOR)
     issues: list[CollectIssue] = []
@@ -421,7 +445,9 @@ def collect_catalog(
         return CatalogSnapshot((), _merge_scopes([_issue("GetDatabases", exc, "catalog")]), 0)
 
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        listed = list(pool.map(lambda db: _iceberg_tables(client, db), databases))
+        listed = list(
+            pool.map(lambda db: _iceberg_tables(client, db, default_catalog_id), databases)
+        )
         tables: list[tuple[str, str, str | None]] = []
         for found, issue in listed:
             tables.extend(found)
@@ -429,7 +455,12 @@ def collect_catalog(
                 issues.append(issue)
         catalog_ids = {(db, table): cid for db, table, cid in tables}
         entries = [
-            {"catalogId": cid, "databaseName": db, "tableName": table, "type": kind}
+            {
+                **({"catalogId": cid} if cid else {}),
+                "databaseName": db,
+                "tableName": table,
+                "type": kind,
+            }
             for db, table, cid in tables
             for kind in OPTIMIZER_TYPES
         ]

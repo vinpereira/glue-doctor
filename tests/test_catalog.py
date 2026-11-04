@@ -111,8 +111,15 @@ def test_no_iceberg_tables_means_no_optimizer_calls(glue):
     client, stub = glue
     stub.add_response("get_databases", {"DatabaseList": [database("db_a")]})
     stub.add_response("get_tables", {"TableList": [table("t_hive", "EXTERNAL_TABLE")]})
+    calls = []
+    client.meta.events.register(
+        "before-parameter-build.glue.*",
+        lambda params, model, **kwargs: calls.append(model.name),
+    )
     catalog = collect_catalog(client, everything, 2, now=NOW)  # no batch response is queued
+    assert calls == ["GetDatabases", "GetTables"]
     assert catalog.tables_audited == 0 and catalog.optimizers == ()
+    assert catalog.scopes == ()  # a swallowed unexpected call would show up as an issue
 
 
 def test_batches_never_exceed_20_entries(glue):
@@ -353,3 +360,135 @@ def test_identical_catalog_issues_are_reported_once(glue):
     stub.add_client_error("batch_get_table_optimizer", service_error_code="AccessDeniedException")
     catalog = collect_catalog(client, everything, 2, now=NOW)
     assert len(catalog.scopes) == 1 and len(catalog.scopes[0].collect_issues) == 1
+
+
+def bare_table(name):
+    return {"Name": name, "Parameters": {"table_type": "ICEBERG"}}  # no CatalogId
+
+
+def test_missing_catalog_id_is_omitted_instead_of_sent_as_none(glue):
+    client, stub = glue
+    entries = []
+    client.meta.events.register(
+        "before-parameter-build.glue.BatchGetTableOptimizer",
+        lambda params, **kwargs: entries.extend(params["Entries"]),
+    )
+    stub.add_response("get_databases", {"DatabaseList": [{"Name": "db_a"}]})
+    stub.add_response("get_tables", {"TableList": [bare_table("t_ice")]})
+    stub.add_response("batch_get_table_optimizer", batch())
+    catalog = collect_catalog(client, everything, 2, now=NOW)
+    assert catalog.scopes == () and catalog.tables_audited == 1
+    assert len(entries) == 3 and all("catalogId" not in e for e in entries)
+
+
+def test_default_catalog_id_fills_in_for_tables_without_one(glue):
+    client, stub = glue
+    entries = []
+    client.meta.events.register(
+        "before-parameter-build.glue.BatchGetTableOptimizer",
+        lambda params, **kwargs: entries.extend(params["Entries"]),
+    )
+    stub.add_response("get_databases", {"DatabaseList": [{"Name": "db_a"}]})
+    stub.add_response("get_tables", {"TableList": [bare_table("t_ice")]})
+    stub.add_response(
+        "batch_get_table_optimizer",
+        batch(
+            [configured("db_a", "t_ice", "compaction", "failed", 1)],
+            other_types_not_found("db_a", "t_ice", "compaction"),
+        ),
+    )
+    stub.add_response(
+        "list_table_optimizer_runs",
+        {"TableOptimizerRuns": [run_at("failed", 1)]},
+        {
+            "CatalogId": ACCOUNT,
+            "DatabaseName": "db_a",
+            "TableName": "t_ice",
+            "Type": "compaction",
+        },
+    )
+    catalog = collect_catalog(client, everything, 2, now=NOW, default_catalog_id=ACCOUNT)
+    assert catalog.scopes == ()
+    assert all(e["catalogId"] == ACCOUNT for e in entries)
+
+
+def test_an_unexpected_error_becomes_a_catalog_issue(glue, monkeypatch):
+    client, stub = glue
+    stub.add_response("get_databases", {"DatabaseList": [database("db_a")]})
+    stub.add_response("get_tables", {"TableList": [table("t_ice")]})
+
+    def broken(*args, **kwargs):
+        raise KeyError("databaseName")
+
+    monkeypatch.setattr(collector, "_batch_get", broken)
+    catalog = collect_catalog(client, everything, 2, now=NOW)
+    assert catalog.optimizers == () and catalog.tables_audited == 0
+    assert catalog.scopes == (
+        CatalogScope("catalog", (CollectIssue("CatalogScan", "KeyError", "catalog"),)),
+    )
+
+
+def test_a_guard_violation_is_never_swallowed_by_the_catalog_scan(glue, monkeypatch):
+    client, stub = glue
+    stub.add_response("get_databases", {"DatabaseList": [database("db_a")]})
+    stub.add_response("get_tables", {"TableList": [table("t_ice")]})
+
+    def forbidden(*args, **kwargs):
+        raise collector.ReadOnlyViolation("glue:CreateTableOptimizer")
+
+    monkeypatch.setattr(collector, "_batch_get", forbidden)
+    with pytest.raises(collector.ReadOnlyViolation):
+        collect_catalog(client, everything, 2, now=NOW)
+
+
+def test_get_databases_is_followed_across_pages(glue):
+    client, stub = glue
+    stub.add_response("get_databases", {"DatabaseList": [database("db_a")], "NextToken": "t1"})
+    stub.add_response("get_databases", {"DatabaseList": [database("db_b")]}, {"NextToken": "t1"})
+    stub.add_response("get_tables", {"TableList": [table("t_a")]}, {"DatabaseName": "db_a"})
+    stub.add_response("get_tables", {"TableList": [table("t_b")]}, {"DatabaseName": "db_b"})
+    stub.add_response("batch_get_table_optimizer", batch())
+    assert collect_catalog(client, everything, 2, now=NOW).tables_audited == 2
+
+
+def test_get_tables_is_followed_across_pages(glue):
+    client, stub = glue
+    stub.add_response("get_databases", {"DatabaseList": [database("db_a")]})
+    stub.add_response("get_tables", {"TableList": [table("t_a")], "NextToken": "t1"})
+    stub.add_response(
+        "get_tables",
+        {"TableList": [table("t_b")]},
+        {"DatabaseName": "db_a", "NextToken": "t1"},
+    )
+    stub.add_response("batch_get_table_optimizer", batch())
+    assert collect_catalog(client, everything, 2, now=NOW).tables_audited == 2
+
+
+def test_optimizer_history_is_followed_across_pages_and_sorted(glue):
+    client, stub = glue
+    stub.add_response("get_databases", {"DatabaseList": [database("db_a")]})
+    stub.add_response("get_tables", {"TableList": [table("t_ice")]})
+    stub.add_response(
+        "batch_get_table_optimizer",
+        batch(
+            [configured("db_a", "t_ice", "compaction", "failed", 0)],
+            other_types_not_found("db_a", "t_ice", "compaction"),
+        ),
+    )
+    stub.add_response(
+        "list_table_optimizer_runs",
+        {"TableOptimizerRuns": [run_at("completed", 5)], "NextToken": "t1"},
+    )
+    stub.add_response(
+        "list_table_optimizer_runs",
+        {"TableOptimizerRuns": [run_at("failed", 1), run_at("failed", 2)]},
+        {
+            "CatalogId": ACCOUNT,
+            "DatabaseName": "db_a",
+            "TableName": "t_ice",
+            "Type": "compaction",
+            "NextToken": "t1",
+        },
+    )
+    [optimizer] = collect_catalog(client, everything, 2, now=NOW).optimizers
+    assert [r.event_type for r in optimizer.recent_runs] == ["failed", "failed", "completed"]

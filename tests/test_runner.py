@@ -123,9 +123,37 @@ def test_optimizer_findings_use_their_own_subject_and_count_tables():
 
 
 def test_job_checks_never_run_on_optimizers():
-    only_jobs = cfg(only("timeout-too-generous"))
+    # every job check stays enabled; only the optimizer check is off, so a job check that
+    # received an optimizer would crash or report it
+    no_optimizer_check = cfg("[checks.iceberg-optimizer-suspended]\nenabled = false")
     catalog = CatalogSnapshot((make_optimizer("retention", age_days=30),), (), 1)
-    assert run_checks([], only_jobs, TODAY, catalog=catalog).findings == ()
+    assert run_checks([], no_optimizer_check, TODAY, catalog=catalog).findings == ()
+
+
+def test_identical_findings_are_reported_once():
+    issue = CollectIssue(
+        "BatchGetTableOptimizer", "AccessDeniedException", "example_db.example_table"
+    )
+    optimizers = tuple(
+        make_optimizer(kind, collect_issues=(issue,))
+        for kind in ("compaction", "retention", "orphan_file_deletion")
+    )
+    result = run_checks([], default_config(), TODAY, catalog=CatalogSnapshot(optimizers, (), 1))
+    assert [f.check_id for f in result.findings] == ["collect-error"]
+
+
+def test_findings_that_differ_in_evidence_are_both_kept():
+    def issue(table):
+        return CollectIssue(
+            "BatchGetTableOptimizer", "AccessDeniedException", f"example_db.{table}"
+        )
+
+    optimizers = (
+        make_optimizer("retention", table="t_a", collect_issues=(issue("t_a"),)),
+        make_optimizer("retention", table="t_b", collect_issues=(issue("t_b"),)),
+    )
+    result = run_checks([], default_config(), TODAY, catalog=CatalogSnapshot(optimizers, (), 2))
+    assert sorted(f.resource for f in result.findings) == ["example_db.t_a", "example_db.t_b"]
 
 
 def test_catalog_scopes_become_collect_errors():
