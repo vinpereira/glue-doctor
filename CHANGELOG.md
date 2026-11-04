@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-11-04
+
+### Fixed
+
+- A table without a catalog id no longer breaks a whole optimizer batch: the id falls back to the
+  account id, and is left out of the request when none is known.
+- An unexpected error during the catalog scan is reported as a `collect-error` on the catalog
+  (operation `CatalogScan`) instead of aborting the audit with exit code 3, so the job results
+  already collected are kept. A read-only guard violation still aborts.
+- Identical findings (for example the three optimizers of one table denied the same way) are
+  reported once.
+- A retention or orphan-file-deletion run stuck in progress is described as "started N days ago and
+  has not completed" instead of "no run for N days".
+- The "no jobs were audited" warning is no longer shown when tables were audited.
+- `--help`: the list of checks stays aligned for long check IDs, and the `audit` description
+  mentions the optimizers.
+
+### Changed
+
+- The catalog `collect-error` hint also mentions the Lake Formation DESCRIBE permission, which is
+  what a denial under Lake Formation needs.
+- More tests: paging of the catalog calls, and the catalog scan tests no longer pass when an
+  unexpected call is swallowed.
+
 ## [0.3.0] - 2026-10-18
 
 ### Breaking
