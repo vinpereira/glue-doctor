@@ -26,7 +26,7 @@ Requires Python 3.13 or newer.
 glue-doctor audit --profile my-profile --region eu-central-1
 glue-doctor audit --format json | jq '.summary'
 glue-doctor audit --job "etl-*" --fail-on error
-glue-doctor audit --no-catalog   # jobs only: skip the Iceberg optimizer scan
+glue-doctor audit --no-catalog   # jobs only: skip the Data Catalog scan
 ```
 
 Example output:
@@ -57,6 +57,7 @@ Example output:
 | `observability-off` | info | `--enable-metrics` absent, job run insights explicitly disabled, or continuous logging off (only checked on Glue 4.0 and earlier; from 5.0 every job has real-time logging) |
 | `spark-ui-no-lifecycle` | warning | Spark UI event logs in S3 that no enabled, expiring lifecycle rule covers, so they grow without bound. Rules narrower than the logs location and rules filtered by tag or size do not count |
 | `iceberg-optimizer-suspended` | warning | An Iceberg table optimizer (compaction, snapshot retention, orphan file deletion) whose last runs keep failing, or a retention or orphan-file-deletion optimizer with no run for more than 7 days. It never claims the optimizer was suspended (the Glue API has no such state). Compaction is threshold driven, so "no run" is not reported for it |
+| `iceberg-small-files` | warning | **Disabled by default.** An Iceberg table of at least 1 GB whose data files average less than 10% of the target file size (512 MB unless the table sets `write.target-file-size-bytes`), with at least 1000 files. The message says why compaction does not fix it: not configured, disabled, each write adds fewer files per partition than `minInputFiles` (100 by default), or enabled but not keeping up. Reads each table's current metadata file from S3 |
 | `collect-error` | warning | A resource's data (a job, a table or the catalog) could not be read, so the audit of it is incomplete |
 
 Streaming jobs are skipped by the timeout checks; Python shell jobs are skipped by the version,
@@ -82,6 +83,19 @@ Known limits of `iceberg-optimizer-suspended`:
 - Tables that Lake Formation hides from the role are not listed, so they are not audited.
 - Only optimizers configured on the table are read; an optimizer that is not configured is not an
   error.
+
+Known limits of `iceberg-small-files`:
+
+- The file count and total size come from the current snapshot's summary, which the Iceberg spec
+  makes optional. A table whose summary lacks them is reported as a `collect-error`
+  (`SummaryMetricsMissing`), not skipped silently.
+- Files per partition is the last write's added files divided by its changed partitions. It only
+  counts after an append or a partition overwrite, not after a compaction or a delete.
+- The 512 MB target only applies when the table does not set `write.target-file-size-bytes`.
+- A metadata file larger than 64 MB, or a table without an `s3://` metadata location, is reported
+  as a `collect-error` for that table.
+- The check reads the table's current metadata file only; it never lists a bucket or reads data
+  files.
 
 ## Exit codes
 
@@ -132,9 +146,16 @@ enabled = false
 min_failures = 2             # consecutive failed runs needed to report
 stale_days   = 7             # retention / orphan-file-deletion: days without a run
 
+[checks.iceberg-small-files]
+enabled           = true     # off by default: it reads each Iceberg table's metadata file from S3
+max_avg_ratio     = 0.1      # report when the average file is below 10% of the target size
+min_files         = 1000     # ignore tables with fewer data files
+min_total_size_mb = 1024     # ignore tables smaller than this (0 turns the floor off)
+
 [[suppress]]
 check    = "timeout-too-generous"
 resource = "nightly-*"               # glob over the resource name: a job, or database.table
+resource_type = "job"                # optional: job | table | catalog; when absent, any type matches
 reason   = "Highly variable runtime" # required
 until    = 2027-01-31                # optional; after this date the finding returns
 ```
@@ -148,8 +169,8 @@ the flag nor the file sets it.
 `glue-doctor` calls `glue:GetJobs`, `glue:GetJobRuns`, `glue:GetDatabases`, `glue:GetTables`,
 `glue:BatchGetTableOptimizer`, `glue:ListTableOptimizerRuns` and `s3:GetLifecycleConfiguration`
 (plus `sts:GetCallerIdentity`, which needs no permission). The S3 call reads the lifecycle
-configuration of each bucket that holds Spark UI event logs; the tool never lists or reads objects.
-A minimal policy:
+configuration of each bucket that holds Spark UI event logs. Unless you enable
+`iceberg-small-files` (see below), the tool never lists or reads objects. A minimal policy:
 
 ```json
 {
@@ -183,8 +204,22 @@ If you do not want to grant the S3 permission, disable the check; no S3 call is 
 enabled = false
 ```
 
-To skip the catalog scan set `[checks.iceberg-optimizer-suspended] enabled = false`, or pass
-`--no-catalog` for one run; no catalog call is then made. `--job` filters jobs only and does not
+`iceberg-small-files` is the only check that reads a data bucket, so it is off by default. Enabling
+it adds `s3:GetObject` on each table's metadata files, and `kms:Decrypt` on the key when the bucket
+uses SSE-KMS (a denial is reported as a `collect-error` for that table). The tool only requests
+keys ending in `.metadata.json` or `.metadata.json.gz`, and blocks every other object:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": "s3:GetObject",
+  "Resource": "arn:aws:s3:::example-lake-bucket/*/metadata/*"
+}
+```
+
+To skip the catalog scan set `[checks.iceberg-optimizer-suspended] enabled = false` (and keep
+`iceberg-small-files` off), or pass `--no-catalog` for one run; no catalog call and no metadata read
+is then made. `--job` filters jobs only and does not
 narrow the catalog scan. Without the four Glue permissions and with the check enabled, the catalog
 is reported as a `collect-error` (resource type `catalog`).
 

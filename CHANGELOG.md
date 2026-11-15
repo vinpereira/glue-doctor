@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-15
+
+### Added
+
+- `iceberg-small-files` check, **disabled by default**: reports Iceberg tables of at least
+  `min_total_size_mb` (1024) with at least `min_files` (1000) data files whose average file is below
+  `max_avg_ratio` (0.1) of the target file size (512 MB unless the table sets
+  `write.target-file-size-bytes`). The evidence says why compaction does not fix it
+  (`compaction-not-configured`, `compaction-disabled`, `below-min-input-files`,
+  `compaction-not-keeping-up` or `compaction-unknown`). Enable it with
+  `[checks.iceberg-small-files] enabled = true`.
+- `resource_type` in `[[suppress]]` (`job`, `table` or `catalog`): a suppression with it only
+  matches findings of that type. Without it, any type matches, as before.
+- Table-level `collect-error` findings for a table's metadata file: `GetObject` denied or missing,
+  and `ReadTableMetadata` (`NoMetadataLocation`, `UnsupportedLocation`, `InvalidMetadata`,
+  `MetadataTooLarge`, `SummaryMetricsMissing`).
+
+### Changed
+
+- With `iceberg-small-files` enabled, the tool reads each Iceberg table's current metadata file
+  (one `GetObject` per table, at most 64 MB, plain or GZIP). This needs `s3:GetObject` on the
+  tables' metadata files, plus `kms:Decrypt` for SSE-KMS buckets. Nothing is read from S3 data
+  buckets while the check is off.
+- The S3 read-only guard now allows `GetObject`, only for keys ending in `.metadata.json` or
+  `.metadata.json.gz`; every other key is still blocked.
+- `--no-catalog` also skips the metadata read.
+
 ## [0.3.1] - 2026-11-04
 
 ### Fixed
