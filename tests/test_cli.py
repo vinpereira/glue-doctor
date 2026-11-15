@@ -17,7 +17,7 @@ from glue_doctor.models import (
     EventLogs,
     LifecycleRule,
 )
-from tests.factories import make_job, make_optimizer
+from tests.factories import make_job, make_optimizer, make_table_files
 
 
 @pytest.fixture
@@ -35,7 +35,10 @@ def fake_aws(monkeypatch):
             seen["filter"], seen["wanted"], seen["s3_client"] = job_filter, wanted_runs, s3_client
             return snapshots
 
-        def fake_catalog(client, database_filter, min_failures, now=None, default_catalog_id=None):
+        def fake_catalog(
+            client, database_filter, min_failures, now=None, default_catalog_id=None, s3_client=None
+        ):
+            seen["catalog_s3_client"] = s3_client
             seen["database_filter"], seen["min_failures"] = database_filter, min_failures
             seen["default_catalog_id"] = default_catalog_id
             seen["catalog_called"] = True
@@ -358,6 +361,55 @@ def test_catalog_is_only_scanned_when_the_check_is_enabled(fake_aws, tmp_path):
     )
     audit()
     assert seen["catalog_called"] is False
+
+
+def test_s3_client_reaches_the_catalog_only_with_small_files_enabled(fake_aws, tmp_path):
+    seen = fake_aws([])
+    audit()
+    assert seen["catalog_called"] is True and seen["catalog_s3_client"] is None
+    (tmp_path / "glue-doctor.toml").write_text("[checks.iceberg-small-files]\nenabled = true\n")
+    audit()
+    assert seen["catalog_s3_client"] == "s3-client"
+
+
+def test_small_files_alone_still_scans_the_catalog(fake_aws, tmp_path):
+    seen = fake_aws([])
+    (tmp_path / "glue-doctor.toml").write_text(
+        "[checks.iceberg-optimizer-suspended]\nenabled = false\n"
+        "[checks.iceberg-small-files]\nenabled = true\n"
+    )
+    audit()
+    assert seen["catalog_called"] is True and seen["catalog_s3_client"] == "s3-client"
+
+
+def test_no_catalog_skips_the_metadata_read_too(fake_aws, tmp_path):
+    seen = fake_aws([])
+    (tmp_path / "glue-doctor.toml").write_text("[checks.iceberg-small-files]\nenabled = true\n")
+    assert audit("--no-catalog").exit_code == 0
+    assert seen["catalog_called"] is False
+
+
+def test_small_files_finding_flows_into_a_schema_valid_report(fake_aws, tmp_path):
+    import jsonschema
+
+    fake_aws([], catalog=CatalogSnapshot((), (), 1, (make_table_files(),)))
+    (tmp_path / "glue-doctor.toml").write_text("[checks.iceberg-small-files]\nenabled = true\n")
+    result = audit("--format", "json")
+    assert result.exit_code == 1
+    report = json.loads(result.stdout)
+    [finding] = report["findings"]
+    assert finding["check_id"] == "iceberg-small-files" and finding["resource_type"] == "table"
+    from importlib import resources
+
+    text = (resources.files("glue_doctor") / "schemas" / "report-v2.json").read_text("utf-8")
+    jsonschema.validate(report, json.loads(text))
+
+
+def test_help_lists_small_files_as_disabled_by_default():
+    lines = [
+        line for line in cli_module._checks_epilog().splitlines() if "iceberg-small-files" in line
+    ]
+    assert len(lines) == 1 and "(disabled by default)" in lines[0]
 
 
 def test_account_id_is_the_default_catalog_id(fake_aws):

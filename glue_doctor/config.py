@@ -62,7 +62,9 @@ class Config:
 
 def _default_checks() -> dict[str, CheckSettings]:
     return {
-        check_id: CheckSettings(enabled=True, severity=None, params=spec.params_cls())
+        check_id: CheckSettings(
+            enabled=spec.enabled_by_default, severity=None, params=spec.params_cls()
+        )
         for check_id, spec in REGISTRY.items()
     }
 
@@ -145,7 +147,9 @@ def _parse_checks(raw: Any) -> dict[str, CheckSettings]:
                 f"[checks.{check_id}]: unknown key(s): {', '.join(sorted(unknown))}; "
                 f"allowed: {', '.join(sorted(allowed))}"
             )
-        enabled = _coerce(f"[checks.{check_id}].enabled", body.get("enabled", True), bool)
+        enabled = _coerce(
+            f"[checks.{check_id}].enabled", body.get("enabled", spec.enabled_by_default), bool
+        )
         severity = None
         if "severity" in body:
             if body["severity"] not in _SEVERITIES:
@@ -278,6 +282,14 @@ def needs_catalog(config: Config) -> bool:
     """Whether the collector must scan the Data Catalog (an enabled check needs it)."""
     return any(
         settings.enabled and REGISTRY[check_id].needs_catalog
+        for check_id, settings in config.checks.items()
+    )
+
+
+def needs_table_metadata(config: Config) -> bool:
+    """Whether the catalog scan must also read each Iceberg table's metadata file from S3."""
+    return any(
+        settings.enabled and REGISTRY[check_id].needs_table_metadata
         for check_id, settings in config.checks.items()
     )
 

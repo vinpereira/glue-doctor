@@ -5,7 +5,7 @@ from glue_doctor.checks.collect_error import NoParams, check_collect_error
 from glue_doctor.checks.observability import FLAGS, ObservabilityParams, check_observability
 from glue_doctor.checks.version import VersionParams, check_version
 from glue_doctor.models import CatalogScope, CollectIssue, Severity
-from tests.factories import make_job, make_optimizer
+from tests.factories import make_job, make_optimizer, make_table_files
 
 # --- glue-version ---------------------------------------------------------
 
@@ -185,6 +185,27 @@ def test_collect_error_for_a_table_snapshot():
     assert "glue:BatchGetTableOptimizer" in finding.remediation
 
 
+def test_object_denial_hint_names_the_s3_and_kms_permissions():
+    issue = CollectIssue("GetObject", "AccessDenied", "example_db.example_table")
+    [finding] = check_collect_error(make_table_files(collect_issues=(issue,)), NoParams())
+    assert (finding.resource_type, finding.resource) == ("table", "example_db.example_table")
+    assert "s3:GetObject" in finding.remediation and "kms:Decrypt" in finding.remediation
+    assert "iceberg-small-files" in finding.remediation
+
+
+@pytest.mark.parametrize("code", ["InvalidMetadata", "MetadataTooLarge", "SummaryMetricsMissing"])
+def test_metadata_content_problems_say_the_table_was_not_assessed(code):
+    issue = CollectIssue("ReadTableMetadata", code, "example_db.example_table")
+    [finding] = check_collect_error(make_table_files(collect_issues=(issue,)), NoParams())
+    assert "not assessed" in finding.remediation
+    assert "Grant" not in finding.remediation
+    assert finding.evidence == {
+        "operation": "ReadTableMetadata",
+        "error_code": code,
+        "target": "example_db.example_table",
+    }
+
+
 def test_catalog_denial_hint_mentions_lake_formation():
     issue = CollectIssue("GetTables", "AccessDeniedException", "example_db")
     [finding] = check_collect_error(CatalogScope("example_db", (issue,)), NoParams())
@@ -236,6 +257,7 @@ def test_registry_order_and_contents():
         "observability-off",
         "spark-ui-no-lifecycle",
         "iceberg-optimizer-suspended",
+        "iceberg-small-files",
         "collect-error",
     ]
     assert {s.id for s in REGISTRY.values() if s.needs_runs} == {
@@ -245,11 +267,16 @@ def test_registry_order_and_contents():
     assert {s.id for s in REGISTRY.values() if s.needs_event_log_lifecycle} == {
         "spark-ui-no-lifecycle"
     }
-    assert {s.id for s in REGISTRY.values() if s.needs_catalog} == {"iceberg-optimizer-suspended"}
+    assert {s.id for s in REGISTRY.values() if s.needs_catalog} == {
+        "iceberg-optimizer-suspended",
+        "iceberg-small-files",
+    }
+    assert {s.id for s in REGISTRY.values() if s.needs_table_metadata} == {"iceberg-small-files"}
+    assert {s.id for s in REGISTRY.values() if not s.enabled_by_default} == {"iceberg-small-files"}
     subjects = {s.id: s.subject for s in REGISTRY.values()}
     assert subjects["iceberg-optimizer-suspended"] == "optimizer"
+    assert subjects["iceberg-small-files"] == "table"
     assert subjects["collect-error"] == "any"
-    job_subjects = {
-        v for k, v in subjects.items() if k not in ("iceberg-optimizer-suspended", "collect-error")
-    }
+    not_jobs = ("iceberg-optimizer-suspended", "iceberg-small-files", "collect-error")
+    job_subjects = {v for k, v in subjects.items() if k not in not_jobs}
     assert job_subjects == {"job"}

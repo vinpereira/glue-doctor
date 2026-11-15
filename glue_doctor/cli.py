@@ -14,6 +14,7 @@ from glue_doctor.config import (
     load_config,
     needs_catalog,
     needs_event_log_lifecycle,
+    needs_table_metadata,
     optimizer_min_failures,
     runs_needed,
 )
@@ -67,7 +68,7 @@ def cli() -> None:
 @click.option(
     "--no-catalog",
     is_flag=True,
-    help="Skip the Iceberg optimizer scan of the Data Catalog (no catalog call is made).",
+    help="Skip the Data Catalog scan: Iceberg optimizers and table metadata (no catalog call).",
 )
 @click.pass_context
 def audit(ctx, config_path, region, profile, fmt, fail_on, jobs, no_catalog):
@@ -122,6 +123,7 @@ def _run_audit(config_path, region, profile, fmt, fail_on, jobs, no_catalog) -> 
             config.database_selected,
             optimizer_min_failures(config),
             default_catalog_id=aws.account_id,
+            s3_client=aws.s3 if needs_table_metadata(config) else None,
         )
     if not snapshots and not (catalog and catalog.tables_audited):
         click.echo(

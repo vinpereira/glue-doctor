@@ -49,12 +49,15 @@ def _identity(finding: Finding) -> tuple:
 
 def _subjects(spec, snapshots, catalog):
     optimizers = list(catalog.optimizers) if catalog else []
+    tables = list(catalog.tables) if catalog else []
     scopes = list(catalog.scopes) if catalog else []
     if spec.subject == "job":
         return list(snapshots)
     if spec.subject == "optimizer":
         return optimizers
-    return [*snapshots, *optimizers, *scopes]  # "any": collect-error
+    if spec.subject == "table":
+        return tables
+    return [*snapshots, *optimizers, *tables, *scopes]  # "any": collect-error
 
 
 def run_checks(

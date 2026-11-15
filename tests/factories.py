@@ -5,6 +5,7 @@ from glue_doctor.models import (
     OptimizerRun,
     OptimizerSnapshot,
     RunSample,
+    TableFiles,
 )
 
 OBSERVABLE_ARGS = {
@@ -69,5 +70,38 @@ def make_optimizer(
         enabled=enabled,
         last_run=last_run,
         recent_runs=recent_runs,
+        collect_issues=collect_issues,
+    )
+
+
+def make_table_files(
+    database: str = "example_db",
+    table: str = "example_table",
+    has_snapshot: bool = True,
+    total_data_files: int | None = 4812,
+    total_files_size: int | None = 4812 * 102400,
+    target_file_size: int = 536870912,
+    target_is_default: bool = True,
+    files_per_partition: float | None = 1.0,
+    last_operation: str | None = "append",
+    compaction: OptimizerSnapshot | None = "enabled",
+    compaction_known: bool = True,
+    collect_issues: tuple[CollectIssue, ...] = (),
+) -> TableFiles:
+    """`compaction="enabled"` builds an enabled compaction optimizer; pass None for none."""
+    if compaction == "enabled":
+        compaction = make_optimizer("compaction", database=database, table=table, last_event=None)
+    return TableFiles(
+        database=database,
+        table=table,
+        has_snapshot=has_snapshot,
+        total_data_files=total_data_files,
+        total_files_size=total_files_size,
+        target_file_size=target_file_size,
+        target_is_default=target_is_default,
+        files_per_partition=files_per_partition,
+        last_operation=last_operation,
+        compaction=compaction,
+        compaction_known=compaction_known,
         collect_issues=collect_issues,
     )

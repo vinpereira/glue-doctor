@@ -7,7 +7,7 @@ from glue_doctor.checks import REGISTRY
 from glue_doctor.config import default_config, parse_config
 from glue_doctor.models import CatalogScope, CatalogSnapshot, CollectIssue, Finding, Severity
 from glue_doctor.runner import exit_code_for, run_checks
-from tests.factories import make_job, make_optimizer
+from tests.factories import make_job, make_optimizer, make_table_files
 
 TODAY = date(2026, 10, 8)
 
@@ -181,6 +181,24 @@ def test_findings_that_differ_in_evidence_are_both_kept():
     )
     result = run_checks([], default_config(), TODAY, catalog=CatalogSnapshot(optimizers, (), 2))
     assert sorted(f.resource for f in result.findings) == ["example_db.t_a", "example_db.t_b"]
+
+
+def test_table_files_reach_table_and_any_checks_only():
+    broken = make_table_files(
+        collect_issues=(CollectIssue("GetObject", "AccessDenied", "example_db.example_table"),)
+    )
+    catalog = CatalogSnapshot((), (), 1, (broken, make_table_files(table="healthy")))
+    config = cfg("[checks.iceberg-small-files]\nenabled = true")
+    result = run_checks([], config, TODAY, catalog=catalog)
+    assert sorted((f.check_id, f.resource_type, f.resource) for f in result.findings) == [
+        ("collect-error", "table", "example_db.example_table"),
+        ("iceberg-small-files", "table", "example_db.healthy"),
+    ]
+
+
+def test_small_files_check_is_off_by_default_in_the_runner():
+    catalog = CatalogSnapshot((), (), 1, (make_table_files(),))
+    assert run_checks([], default_config(), TODAY, catalog=catalog).findings == ()
 
 
 def test_catalog_scopes_become_collect_errors():

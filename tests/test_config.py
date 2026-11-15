@@ -9,7 +9,9 @@ from glue_doctor.config import (
     default_config,
     discover_config_path,
     load_config,
+    needs_catalog,
     needs_event_log_lifecycle,
+    needs_table_metadata,
     parse_config,
     runs_needed,
 )
@@ -25,7 +27,8 @@ def test_defaults():
     assert cfg.fail_on == "warning"
     assert cfg.include == ("*",) and cfg.exclude == ()
     assert set(cfg.checks) == set(REGISTRY)
-    assert all(s.enabled and s.severity is None for s in cfg.checks.values())
+    assert all(s.severity is None for s in cfg.checks.values())
+    assert {c for c, s in cfg.checks.items() if not s.enabled} == {"iceberg-small-files"}
     assert cfg.suppressions == ()
 
 
@@ -79,6 +82,43 @@ def test_min_timeout_minutes_is_configurable():
     cfg = parse("[checks.timeout-too-generous]\nmin_timeout_minutes = 30")
     assert cfg.checks["timeout-too-generous"].params.min_timeout_minutes == 30
     assert default_config().checks["timeout-too-generous"].params.min_timeout_minutes == 120
+
+
+def test_small_files_params_alone_do_not_enable_it():
+    cfg = parse("[checks.iceberg-small-files]\nmin_files = 10")
+    assert cfg.checks["iceberg-small-files"].enabled is False
+    assert cfg.checks["iceberg-small-files"].params.min_files == 10
+    assert needs_table_metadata(cfg) is False
+
+
+def test_enabling_small_files_needs_catalog_and_metadata():
+    cfg = parse("[checks.iceberg-small-files]\nenabled = true")
+    assert needs_catalog(cfg) and needs_table_metadata(cfg)
+
+
+def test_small_files_alone_triggers_the_catalog_scan():
+    cfg = parse(
+        "[checks.iceberg-optimizer-suspended]\nenabled = false\n"
+        "[checks.iceberg-small-files]\nenabled = true"
+    )
+    assert needs_catalog(cfg) is True
+
+
+def test_optimizer_check_does_not_read_table_metadata():
+    assert needs_table_metadata(default_config()) is False
+
+
+@pytest.mark.parametrize(
+    "text, fragment",
+    [
+        ("[checks.iceberg-small-files]\nmax_avg_ratio = 1.5", "max_avg_ratio"),
+        ("[checks.iceberg-small-files]\nmin_files = 0", "min_files"),
+        ("[checks.iceberg-small-files]\nmin_files = 1.5", "min_files"),
+    ],
+)
+def test_small_files_params_are_validated_as_config_errors(text, fragment):
+    with pytest.raises(ConfigError, match=fragment):
+        parse(text)
 
 
 def test_suppression_accepts_a_resource_type():
