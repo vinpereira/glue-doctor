@@ -12,12 +12,15 @@ _MB = 1048576
 class SmallFilesParams:
     max_avg_ratio: float = 0.1
     min_files: int = 1000
+    min_total_size_mb: int = 1024  # tables smaller than this are not worth compacting
 
     def __post_init__(self) -> None:
         if not 0 < self.max_avg_ratio < 1:
             raise ValueError("max_avg_ratio must be greater than 0 and less than 1")
         if self.min_files < 1:
             raise ValueError("min_files must be at least 1")
+        if self.min_total_size_mb < 0:
+            raise ValueError("min_total_size_mb must not be negative")
 
 
 _REMEDIATION = {
@@ -51,9 +54,11 @@ def _explain(table: TableFiles) -> tuple[str, str, str, int | None]:
     minimum = compaction.min_input_files or DEFAULT_MIN_INPUT_FILES
     if not compaction.enabled:
         return "compaction-disabled", "disabled", "compaction is disabled", minimum
-    # files per partition only describes normal writes after an append (not after a compaction)
+    # files per partition describes the writers after an append or a partition overwrite, but
+    # not after a compaction (replace) or a delete
     per_partition = table.files_per_partition
-    if table.last_operation == "append" and per_partition is not None and per_partition < minimum:
+    written = table.last_operation in ("append", "overwrite")
+    if written and per_partition is not None and per_partition < minimum:
         clause = (
             f"each write adds about {round(per_partition, 1):g} file(s) per partition, "
             f"below minInputFiles ({minimum}), so compaction never starts"
@@ -71,7 +76,7 @@ def check_small_files(table: TableFiles, params: SmallFilesParams) -> list[Findi
     files, size = table.total_data_files, table.total_files_size
     if not table.has_snapshot or table.collect_issues or files is None or size is None:
         return []
-    if files < params.min_files:
+    if files < params.min_files or size < params.min_total_size_mb * _MB:
         return []
     average = size / files
     if average >= params.max_avg_ratio * table.target_file_size:

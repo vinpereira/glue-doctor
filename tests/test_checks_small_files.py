@@ -31,34 +31,53 @@ def test_small_files_below_min_input_files_are_reported():
     assert finding.evidence["compaction"] == "enabled"
     assert finding.evidence["min_input_files"] == 100
     assert finding.message == (
-        "example_db.example_table: 4,812 data files averaging 0.1 MB, 0.02% of the 512 MB target; "
+        "example_db.example_table: 20,000 data files averaging 0.1 MB, 0.02% of the 512 MB target; "
         "each write adds about 1 file(s) per partition, below minInputFiles (100), "
         "so compaction never starts"
     )
 
 
 def test_average_at_or_above_the_limit_is_not_reported():
-    files = 4812
+    files = 20000
     limit = math.ceil(0.1 * TARGET)  # the smallest whole-byte average that is not "small"
     assert run(make_table_files(total_files_size=files * limit)) == []
     assert len(run(make_table_files(total_files_size=files * limit - files))) == 1
 
 
 def test_min_files_boundary():
-    assert run(make_table_files(total_data_files=999, total_files_size=999 * 1024)) == []
-    assert len(run(make_table_files(total_data_files=1000, total_files_size=1000 * 1024))) == 1
-    assert len(run(make_table_files(total_data_files=10, total_files_size=10), min_files=10)) == 1
+    no_size_floor = {"min_total_size_mb": 0}
+    few = make_table_files(total_data_files=999, total_files_size=999 * 1024)
+    enough = make_table_files(total_data_files=1000, total_files_size=1000 * 1024)
+    tiny = make_table_files(total_data_files=10, total_files_size=10)
+    assert run(few, **no_size_floor) == []
+    assert len(run(enough, **no_size_floor)) == 1
+    assert len(run(tiny, min_files=10, **no_size_floor)) == 1
+
+
+def test_total_size_floor_is_one_gb_by_default():
+    assert SmallFilesParams().min_total_size_mb == 1024
+    gigabyte = 1024 * 1048576
+    below = make_table_files(total_data_files=20000, total_files_size=gigabyte - 1)
+    exact = make_table_files(total_data_files=20000, total_files_size=gigabyte)
+    assert run(below) == []
+    assert len(run(exact)) == 1
+
+
+def test_total_size_floor_is_configurable():
+    small = make_table_files(total_data_files=2000, total_files_size=2000 * 1024)
+    assert run(small) == []
+    assert len(run(small, min_total_size_mb=0)) == 1
 
 
 def test_ratio_is_configurable():
-    table = make_table_files(total_files_size=4812 * int(0.3 * TARGET))
+    table = make_table_files(total_files_size=20000 * int(0.3 * TARGET))
     assert run(table) == []
     assert len(run(table, max_avg_ratio=0.5)) == 1
 
 
 def test_target_from_property_is_used():
     # a 60 MB average is fine against the 512 MB default (limit 51 MB) but small against 1 GB
-    size = 4812 * 60 * 1048576
+    size = 20000 * 60 * 1048576
     assert run(make_table_files(total_files_size=size)) == []
     table = make_table_files(
         total_files_size=size, target_file_size=1024 * 1048576, target_is_default=False
@@ -83,7 +102,9 @@ def enabled(min_input_files=None, enabled=True):
         ({"compaction": None}, "compaction-not-configured", "not_configured"),
         ({"compaction": enabled(enabled=False)}, "compaction-disabled", "disabled"),
         ({"last_operation": "replace"}, "compaction-not-keeping-up", "enabled"),
-        ({"last_operation": "overwrite"}, "compaction-not-keeping-up", "enabled"),
+        ({"last_operation": "overwrite"}, "below-min-input-files", "enabled"),
+        ({"last_operation": "delete"}, "compaction-not-keeping-up", "enabled"),
+        ({"last_operation": None}, "compaction-not-keeping-up", "enabled"),
         ({"files_per_partition": 150.0}, "compaction-not-keeping-up", "enabled"),
         ({"files_per_partition": None}, "compaction-not-keeping-up", "enabled"),
         (
@@ -97,6 +118,8 @@ def enabled(min_input_files=None, enabled=True):
         "disabled",
         "after-replace",
         "after-overwrite",
+        "after-delete",
+        "no-operation",
         "enough-files-per-partition",
         "no-partition-ratio",
         "custom-min-input-files",
@@ -186,6 +209,7 @@ def test_evidence_has_no_paths_and_the_text_never_says_suspended():
         ({"max_avg_ratio": 0}, "max_avg_ratio"),
         ({"max_avg_ratio": 1}, "max_avg_ratio"),
         ({"min_files": 0}, "min_files"),
+        ({"min_total_size_mb": -1}, "min_total_size_mb"),
     ],
 )
 def test_params_are_validated(kwargs, field):

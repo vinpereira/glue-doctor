@@ -114,6 +114,7 @@ def test_optimizer_check_does_not_read_table_metadata():
         ("[checks.iceberg-small-files]\nmax_avg_ratio = 1.5", "max_avg_ratio"),
         ("[checks.iceberg-small-files]\nmin_files = 0", "min_files"),
         ("[checks.iceberg-small-files]\nmin_files = 1.5", "min_files"),
+        ("[checks.iceberg-small-files]\nmin_total_size_mb = -5", "min_total_size_mb"),
     ],
 )
 def test_small_files_params_are_validated_as_config_errors(text, fragment):
