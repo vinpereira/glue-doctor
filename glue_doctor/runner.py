@@ -28,7 +28,9 @@ def _matching(finding: Finding, suppressions: Sequence[Suppression]) -> list[Sup
     return [
         s
         for s in suppressions
-        if s.check == finding.check_id and fnmatch.fnmatchcase(finding.resource, s.resource)
+        if s.check == finding.check_id
+        and fnmatch.fnmatchcase(finding.resource, s.resource)
+        and (s.resource_type is None or s.resource_type == finding.resource_type)
     ]
 
 
@@ -87,8 +89,9 @@ def run_checks(
 
     findings.sort(key=lambda f: (-f.severity.rank, f.resource, f.check_id))
     warnings = sorted(
-        f"suppression for '{s.check}' on '{s.resource}' expired on {s.until.isoformat()}; "
-        "its findings are reported again"
+        f"suppression for '{s.check}' on '{s.resource}'"
+        f"{f' ({s.resource_type})' if s.resource_type else ''} "
+        f"expired on {s.until.isoformat()}; its findings are reported again"
         for s in expired_hits
     )
     return AuditResult(

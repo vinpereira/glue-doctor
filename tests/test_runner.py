@@ -82,6 +82,33 @@ def test_expired_suppression_returns_the_finding_and_warns_once():
     assert "expired on 2026-10-07" in result.warnings[0]
 
 
+def test_suppression_with_a_type_does_not_match_another_type():
+    job = make_job(
+        name="example_db", collect_issues=(CollectIssue("GetJobRuns", "AccessDeniedException"),)
+    )
+    issue = CollectIssue("GetTables", "AccessDeniedException", "example_db")
+    scope = CatalogScope("example_db", (issue,))
+    config = cfg(
+        '[[suppress]]\ncheck = "collect-error"\nresource = "example_db"\n'
+        'resource_type = "catalog"\nreason = "known"'
+    )
+    result = run_checks([job], config, TODAY, catalog=CatalogSnapshot((), (scope,), 0))
+    assert [(f.resource_type, f.resource) for f in result.findings] == [("job", "example_db")]
+    assert [s.finding.resource_type for s in result.suppressed] == ["catalog"]
+
+
+def test_expired_warning_names_the_resource_type():
+    issue = CollectIssue("GetTables", "AccessDeniedException", "example_db")
+    scope = CatalogScope("example_db", (issue,))
+    config = cfg(
+        '[[suppress]]\ncheck = "collect-error"\nresource = "example_db"\n'
+        'resource_type = "catalog"\nreason = "x"\nuntil = 2026-10-07'
+    )
+    result = run_checks([], config, TODAY, catalog=CatalogSnapshot((), (scope,), 0))
+    assert len(result.findings) == 1
+    assert "(catalog)" in result.warnings[0]
+
+
 def test_expired_suppression_that_matches_nothing_does_not_warn():
     config = cfg('[[suppress]]\ncheck = "glue-version"\nreason = "x"\nuntil = 2020-01-01')
     assert run_checks([noisy_job()], config, TODAY).warnings == ()

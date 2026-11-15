@@ -81,6 +81,26 @@ def test_min_timeout_minutes_is_configurable():
     assert default_config().checks["timeout-too-generous"].params.min_timeout_minutes == 120
 
 
+def test_suppression_accepts_a_resource_type():
+    cfg = parse(
+        '[[suppress]]\ncheck = "collect-error"\nresource = "example_db"\n'
+        'resource_type = "catalog"\nreason = "known"'
+    )
+    assert cfg.suppressions[0].resource_type == "catalog"
+
+
+def test_suppression_without_resource_type_matches_any_type():
+    cfg = parse('[[suppress]]\ncheck = "collect-error"\nreason = "known"')
+    assert cfg.suppressions[0].resource_type is None
+
+
+@pytest.mark.parametrize("value", ['"bucket"', "3", '""'])
+def test_invalid_resource_type_is_a_config_error(value):
+    text = f'[[suppress]]\ncheck = "collect-error"\nresource_type = {value}\nreason = "x"'
+    with pytest.raises(ConfigError, match="resource_type.*job, table, catalog"):
+        parse(text)
+
+
 def test_suppression_job_defaults_to_all_jobs():
     cfg = parse('[[suppress]]\ncheck = "glue-version"\nreason = "x"')
     assert cfg.suppressions[0].resource == "*" and cfg.suppressions[0].until is None
@@ -115,7 +135,7 @@ def test_suppression_job_defaults_to_all_jobs():
         ),
         (
             '[[suppress]]\ncheck = "glue-version"\nreason = "x"\nbogus = 1',
-            "allowed: check, reason, resource, until",
+            "allowed: check, reason, resource, resource_type, until",
         ),
         ("[checks.timeout-too-generous]\nmin_runs = 30", "min_runs"),
         ("[checks.timeout-too-tight]\nmin_runs = 30", "min_runs"),
