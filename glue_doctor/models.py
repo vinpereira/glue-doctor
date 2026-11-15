@@ -101,6 +101,7 @@ class OptimizerSnapshot:
     enabled: bool
     last_run: OptimizerRun | None
     recent_runs: tuple[OptimizerRun, ...] | None = None
+    min_input_files: int | None = None  # compaction only: minInputFiles when configured
     collect_issues: tuple[CollectIssue, ...] = ()
 
     @property
@@ -117,7 +118,34 @@ class CatalogScope:
 
 
 @dataclass(frozen=True)
+class TableFiles:
+    """What the current metadata file of one Iceberg table says about its data files.
+
+    `compaction` is the table's compaction optimizer (None when none is configured); when
+    `compaction_known` is False its state could not be read, so None does not mean "not configured".
+    """
+
+    database: str
+    table: str
+    has_snapshot: bool = False
+    total_data_files: int | None = None
+    total_files_size: int | None = None
+    target_file_size: int = 536870912
+    target_is_default: bool = True
+    files_per_partition: float | None = None  # added files / changed partitions of the last write
+    last_operation: str | None = None
+    compaction: OptimizerSnapshot | None = None
+    compaction_known: bool = True
+    collect_issues: tuple[CollectIssue, ...] = ()
+
+    @property
+    def resource(self) -> str:
+        return f"{self.database}.{self.table}"
+
+
+@dataclass(frozen=True)
 class CatalogSnapshot:
     optimizers: tuple[OptimizerSnapshot, ...]
     scopes: tuple[CatalogScope, ...]
     tables_audited: int
+    tables: tuple[TableFiles, ...] = ()

@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 import boto3
 from botocore.config import Config as BotoConfig
@@ -22,7 +22,9 @@ from glue_doctor.models import (
     OptimizerRun,
     OptimizerSnapshot,
     RunSample,
+    TableFiles,
 )
+from glue_doctor.table_metadata import METADATA_SUFFIXES, MetadataError, decode, summarize
 from glue_doctor.versions import parse_glue_version, resolve_timeout
 
 ALLOWED_OPERATIONS = frozenset(
@@ -35,7 +37,10 @@ ALLOWED_OPERATIONS = frozenset(
         "ListTableOptimizerRuns",
     }
 )
-S3_ALLOWED_OPERATIONS = frozenset({"GetBucketLifecycleConfiguration"})
+S3_ALLOWED_OPERATIONS = frozenset({"GetBucketLifecycleConfiguration", "GetObject"})
+# GetObject is the only way to read a table's metadata file; it never reads anything else.
+S3_KEY_SUFFIXES = {"GetObject": METADATA_SUFFIXES}
+METADATA_CAP = 64 * 1024 * 1024  # bytes read from one metadata file, raw and decompressed
 
 # Glue-defined special arguments. User-defined arguments never enter a snapshot, so they cannot
 # reach findings, evidence or logs.
@@ -91,11 +96,20 @@ def _issue(operation: str, exc: Exception, target: str | None = None) -> Collect
 
 
 def install_read_only_guard(
-    client: Any, service: str = "glue", allowed: frozenset[str] = ALLOWED_OPERATIONS
+    client: Any,
+    service: str = "glue",
+    allowed: frozenset[str] = ALLOWED_OPERATIONS,
+    key_suffixes: dict[str, tuple[str, ...]] | None = None,
 ) -> None:
+    """Block every operation outside `allowed`; `key_suffixes` also limits the S3 key of one."""
+    rules = key_suffixes or {}
+
     def _guard(params: Any, model: Any, **kwargs: Any) -> None:
         if model.name not in allowed:
             raise ReadOnlyViolation(f"operation {model.name} is not allowed")
+        suffixes = rules.get(model.name)
+        if suffixes is not None and not str(params.get("Key", "")).endswith(suffixes):
+            raise ReadOnlyViolation(f"operation {model.name} is not allowed on this key")
 
     client.meta.events.register(f"before-parameter-build.{service}.*", _guard)
 
@@ -116,7 +130,9 @@ def connect(profile: str | None, region: str | None) -> AwsContext:
         glue = session.client("glue", config=_BOTO_CONFIG)
         install_read_only_guard(glue)
         s3 = session.client("s3", config=_BOTO_CONFIG)
-        install_read_only_guard(s3, service="s3", allowed=S3_ALLOWED_OPERATIONS)
+        install_read_only_guard(
+            s3, service="s3", allowed=S3_ALLOWED_OPERATIONS, key_suffixes=S3_KEY_SUFFIXES
+        )
         account_id = account_id_of(session.client("sts"))
     except (BotoCoreError, ValueError) as exc:  # e.g. ProfileNotFound or an invalid endpoint
         raise AuditAborted(_describe(exc)) from exc
@@ -302,12 +318,19 @@ def _list_databases(client: Any) -> list[dict[str, Any]]:
     ]
 
 
+class IcebergTable(NamedTuple):
+    database: str
+    table: str
+    catalog_id: str | None
+    metadata_location: str | None
+
+
 def _iceberg_tables(
     client: Any, database: dict[str, Any], default_catalog_id: str | None = None
-) -> tuple[list[tuple[str, str, str | None]], CollectIssue | None]:
-    """The Iceberg tables of one database as (database, table, catalog id), or the read failure."""
+) -> tuple[list[IcebergTable], CollectIssue | None]:
+    """The Iceberg tables of one database, or the read failure."""
     name = database["Name"]
-    found: list[tuple[str, str, str | None]] = []
+    found: list[IcebergTable] = []
     try:
         for page in client.get_paginator("get_tables").paginate(DatabaseName=name):
             for table in page["TableList"]:
@@ -315,7 +338,8 @@ def _iceberg_tables(
                     catalog_id = (
                         table.get("CatalogId") or database.get("CatalogId") or default_catalog_id
                     )
-                    found.append((name, table["Name"], catalog_id))
+                    location = (table.get("Parameters") or {}).get("metadata_location")
+                    found.append(IcebergTable(name, table["Name"], catalog_id, location))
     except (BotoCoreError, ClientError) as exc:
         return [], _issue("GetTables", exc, name)
     return found, None
@@ -343,13 +367,18 @@ def _batch_get(
     for item in response.get("TableOptimizers", []):
         optimizer = item.get("tableOptimizer") or {}
         last = optimizer.get("lastRun")
+        configuration = optimizer.get("configuration") or {}
+        compaction = (configuration.get("compactionConfiguration") or {}).get(
+            "icebergConfiguration"
+        ) or {}
         snapshots.append(
             OptimizerSnapshot(
                 database=item["databaseName"],
                 table=item["tableName"],
                 optimizer_type=optimizer.get("type", ""),
-                enabled=bool((optimizer.get("configuration") or {}).get("enabled")),
+                enabled=bool(configuration.get("enabled")),
                 last_run=_to_optimizer_run(last, now) if last else None,
+                min_input_files=compaction.get("minInputFiles"),
             )
         )
     for failure in response.get("Failures", []):
@@ -399,6 +428,43 @@ def _history(
     return replace(optimizer, recent_runs=tuple(_to_optimizer_run(r, now) for r in runs[:limit]))
 
 
+def _read_table_files(
+    s3_client: Any,
+    table: IcebergTable,
+    compaction: OptimizerSnapshot | None,
+    compaction_known: bool,
+) -> TableFiles:
+    """Read one table's current metadata file; a failure is an issue on the table, never raised."""
+    resource = f"{table.database}.{table.table}"
+    base = TableFiles(
+        table.database, table.table, compaction=compaction, compaction_known=compaction_known
+    )
+
+    def failed(operation: str, code: str) -> TableFiles:
+        return replace(base, collect_issues=(CollectIssue(operation, code, resource),))
+
+    location = table.metadata_location
+    if not location:
+        return failed("ReadTableMetadata", "NoMetadataLocation")
+    bucket, _, key = location.removeprefix("s3://").partition("/")
+    if not location.startswith("s3://") or not bucket or not key.endswith(METADATA_SUFFIXES):
+        return failed("ReadTableMetadata", "UnsupportedLocation")
+    try:
+        raw = s3_client.get_object(Bucket=bucket, Key=key)["Body"].read(METADATA_CAP + 1)
+    except (BotoCoreError, ClientError) as exc:
+        issue = _issue("GetObject", exc, resource)
+        return replace(base, collect_issues=(issue,))
+    except ReadOnlyViolation as exc:
+        if "HeadBucket" in str(exc):  # same cross-region case as the lifecycle read
+            return failed("GetObject", "BucketRegionUnresolved")
+        raise
+    try:
+        summary = summarize(decode(raw, METADATA_CAP))
+    except MetadataError as exc:
+        return failed("ReadTableMetadata", exc.code)
+    return replace(base, **summary)
+
+
 def _merge_scopes(issues: list[CollectIssue]) -> tuple[CatalogScope, ...]:
     grouped: dict[str, list[CollectIssue]] = {}
     for issue in issues:
@@ -414,14 +480,19 @@ def collect_catalog(
     min_failures: int,
     now: datetime | None = None,
     default_catalog_id: str | None = None,
+    s3_client: Any = None,
 ) -> CatalogSnapshot:
     """Scan the Data Catalog for Iceberg tables and read their configured optimizers.
+
+    With an `s3_client` it also reads each table's current metadata file (see `TableFiles`).
 
     An unexpected error becomes a catalog issue, so the job results already collected are kept.
     A read-only guard violation is never swallowed.
     """
     try:
-        return _scan_catalog(client, database_filter, min_failures, now, default_catalog_id)
+        return _scan_catalog(
+            client, database_filter, min_failures, now, default_catalog_id, s3_client
+        )
     except ReadOnlyViolation:
         raise
     except Exception as exc:
@@ -435,6 +506,7 @@ def _scan_catalog(
     min_failures: int,
     now: datetime | None,
     default_catalog_id: str | None,
+    s3_client: Any,
 ) -> CatalogSnapshot:
     now = now or datetime.now(UTC)
     limit = max(min_failures, HISTORY_FLOOR)
@@ -448,20 +520,20 @@ def _scan_catalog(
         listed = list(
             pool.map(lambda db: _iceberg_tables(client, db, default_catalog_id), databases)
         )
-        tables: list[tuple[str, str, str | None]] = []
+        tables: list[IcebergTable] = []
         for found, issue in listed:
             tables.extend(found)
             if issue is not None:
                 issues.append(issue)
-        catalog_ids = {(db, table): cid for db, table, cid in tables}
+        catalog_ids = {(t.database, t.table): t.catalog_id for t in tables}
         entries = [
             {
-                **({"catalogId": cid} if cid else {}),
-                "databaseName": db,
-                "tableName": table,
+                **({"catalogId": t.catalog_id} if t.catalog_id else {}),
+                "databaseName": t.database,
+                "tableName": t.table,
                 "type": kind,
             }
-            for db, table, cid in tables
+            for t in tables
             for kind in OPTIMIZER_TYPES
         ]
         chunks = [entries[i : i + BATCH_LIMIT] for i in range(0, len(entries), BATCH_LIMIT)]
@@ -490,4 +562,19 @@ def _scan_catalog(
         )
     optimizers = [refreshed.get(id(o), o) for o in optimizers]
     audited = len(tables) - len(unread)
-    return CatalogSnapshot(tuple(optimizers), _merge_scopes(issues), audited)
+    files: list[TableFiles] = []
+    if s3_client is not None:
+        compactions = {
+            (o.database, o.table): o for o in optimizers if o.optimizer_type == "compaction"
+        }
+
+        def read(table: IcebergTable) -> TableFiles:
+            compaction = compactions.get((table.database, table.table))
+            known = (table.database, table.table) not in unread and not (
+                compaction and compaction.collect_issues
+            )
+            return _read_table_files(s3_client, table, compaction, known)
+
+        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+            files = list(pool.map(read, tables))
+    return CatalogSnapshot(tuple(optimizers), _merge_scopes(issues), audited, tuple(files))

@@ -1,11 +1,20 @@
+import gzip
+import io
+import json
 from datetime import UTC, datetime, timedelta
 
 import boto3
 import pytest
+from botocore.response import StreamingBody
 from botocore.stub import Stubber
 
 from glue_doctor import collector
-from glue_doctor.collector import collect_catalog, install_read_only_guard
+from glue_doctor.collector import (
+    S3_ALLOWED_OPERATIONS,
+    S3_KEY_SUFFIXES,
+    collect_catalog,
+    install_read_only_guard,
+)
 from glue_doctor.models import CatalogScope, CollectIssue
 
 NOW = datetime(2026, 10, 18, 12, 0, tzinfo=UTC)
@@ -24,6 +33,19 @@ def glue():
         "glue", region_name="eu-central-1", aws_access_key_id="t", aws_secret_access_key="t"
     )
     install_read_only_guard(client)
+    with Stubber(client) as stubber:
+        yield client, stubber
+        stubber.assert_no_pending_responses()
+
+
+@pytest.fixture
+def s3():
+    client = boto3.client(
+        "s3", region_name="eu-central-1", aws_access_key_id="t", aws_secret_access_key="t"
+    )
+    install_read_only_guard(
+        client, service="s3", allowed=S3_ALLOWED_OPERATIONS, key_suffixes=S3_KEY_SUFFIXES
+    )
     with Stubber(client) as stubber:
         yield client, stubber
         stubber.assert_no_pending_responses()
@@ -492,3 +514,215 @@ def test_optimizer_history_is_followed_across_pages_and_sorted(glue):
     )
     [optimizer] = collect_catalog(client, everything, 2, now=NOW).optimizers
     assert [r.event_type for r in optimizer.recent_runs] == ["failed", "failed", "completed"]
+
+
+# --- table metadata (iceberg-small-files) ---------------------------------------------------
+
+LAKE = "example-lake-bucket"
+KEY = "example_db/example_table/metadata/00007-abc.metadata.json"
+LOCATION = f"s3://{LAKE}/{KEY}"
+SUMMARY = {
+    "operation": "append",
+    "total-data-files": "4812",
+    "total-files-size": str(4812 * 102400),
+    "added-data-files": "300",
+    "changed-partition-count": "300",
+}
+
+
+def metadata_body(summary=None, gz=False):
+    document = {
+        "current-snapshot-id": 1,
+        "snapshots": [{"snapshot-id": 1, "summary": SUMMARY if summary is None else summary}],
+        "properties": {},
+    }
+    raw = json.dumps(document).encode()
+    return gzip.compress(raw) if gz else raw
+
+
+def body(raw):
+    return {"Body": StreamingBody(io.BytesIO(raw), len(raw))}
+
+
+def iceberg(name, location=LOCATION):
+    parameters = {"table_type": "ICEBERG"}
+    if location is not None:
+        parameters["metadata_location"] = location
+    return {"Name": name, "CatalogId": ACCOUNT, "Parameters": parameters}
+
+
+def queue_scan(stub, tables, optimizers=(), failures=()):
+    stub.add_response("get_databases", {"DatabaseList": [database("example_db")]})
+    stub.add_response("get_tables", {"TableList": tables})
+    stub.add_response("batch_get_table_optimizer", batch(optimizers, failures))
+
+
+def expect_get_object(stub, response=None, key=KEY, error=None):
+    params = {"Bucket": LAKE, "Key": key}
+    if error:
+        stub.add_client_error("get_object", service_error_code=error, expected_params=params)
+    else:
+        stub.add_response("get_object", response, params)
+
+
+def compaction(min_input_files=None, enabled=True):
+    entry = configured("example_db", "example_table", "compaction", "completed", 1, enabled)
+    if min_input_files is not None:
+        entry["tableOptimizer"]["configuration"]["compactionConfiguration"] = {
+            "icebergConfiguration": {"strategy": "binpack", "minInputFiles": min_input_files}
+        }
+    return entry
+
+
+def scan_with_metadata(glue, s3, tables, optimizers=(), failures=(), **kwargs):
+    client, stub = glue
+    s3_client, _ = s3
+    queue_scan(stub, tables, optimizers, failures)
+    return collect_catalog(client, everything, 2, now=NOW, s3_client=s3_client, **kwargs)
+
+
+def test_no_s3_client_means_no_metadata_read(glue):
+    client, stub = glue
+    queue_scan(stub, [iceberg("example_table")], failures=[])
+    assert collect_catalog(client, everything, 2, now=NOW).tables == ()
+
+
+def test_metadata_is_read_into_table_files(glue, s3):
+    expect_get_object(s3[1], body(metadata_body()))
+    optimizers = [compaction(min_input_files=50)]
+    failures = other_types_not_found("example_db", "example_table", "compaction")
+    catalog = scan_with_metadata(glue, s3, [iceberg("example_table")], optimizers, failures)
+    [files] = catalog.tables
+    assert files.resource == "example_db.example_table"
+    assert (files.total_data_files, files.total_files_size) == (4812, 4812 * 102400)
+    assert files.files_per_partition == 1.0 and files.last_operation == "append"
+    assert files.target_file_size == 536870912 and files.target_is_default is True
+    assert files.compaction.min_input_files == 50 and files.compaction.enabled is True
+    assert files.compaction_known is True and files.collect_issues == ()
+
+
+def test_gzip_metadata_is_read_too(glue, s3):
+    key = KEY.replace(".metadata.json", ".gz.metadata.json")
+    expect_get_object(s3[1], body(metadata_body(gz=True)), key=key)
+    table = iceberg("example_table", f"s3://{LAKE}/{key}")
+    catalog = scan_with_metadata(glue, s3, [table])
+    assert catalog.tables[0].total_data_files == 4812
+
+
+def test_table_without_compaction_has_none(glue, s3):
+    expect_get_object(s3[1], body(metadata_body()))
+    retention = configured("example_db", "example_table", "retention", "completed", 1)
+    failures = other_types_not_found("example_db", "example_table", "retention")
+    catalog = scan_with_metadata(glue, s3, [iceberg("example_table")], [retention], failures)
+    [files] = catalog.tables
+    assert files.compaction is None and files.compaction_known is True
+
+
+def test_min_input_files_absent_is_none(glue, s3):
+    expect_get_object(s3[1], body(metadata_body()))
+    failures = other_types_not_found("example_db", "example_table", "compaction")
+    catalog = scan_with_metadata(glue, s3, [iceberg("example_table")], [compaction()], failures)
+    assert catalog.tables[0].compaction.min_input_files is None
+
+
+def test_failed_batch_marks_compaction_unknown(glue, s3):
+    client, stub = glue
+    stub.add_response("get_databases", {"DatabaseList": [database("example_db")]})
+    stub.add_response("get_tables", {"TableList": [iceberg("example_table")]})
+    stub.add_client_error("batch_get_table_optimizer", service_error_code="AccessDeniedException")
+    expect_get_object(s3[1], body(metadata_body()))
+    catalog = collect_catalog(client, everything, 2, now=NOW, s3_client=s3[0])
+    [files] = catalog.tables
+    assert files.compaction is None and files.compaction_known is False
+    assert files.total_data_files == 4812
+
+
+def test_get_object_denied_is_an_issue_on_that_table(glue, s3):
+    other_key = "example_db/other_table/metadata/00001-def.metadata.json"
+    expect_get_object(s3[1], error="AccessDenied")
+    expect_get_object(s3[1], body(metadata_body()), key=other_key)
+    tables = [iceberg("example_table"), iceberg("other_table", f"s3://{LAKE}/{other_key}")]
+    failures = [
+        not_found("example_db", t, kind)
+        for t in ("example_table", "other_table")
+        for kind in collector.OPTIMIZER_TYPES
+    ]
+    catalog = scan_with_metadata(glue, s3, tables, failures=failures)
+    denied, fine = catalog.tables
+    assert denied.collect_issues == (
+        CollectIssue("GetObject", "AccessDenied", "example_db.example_table"),
+    )
+    assert fine.collect_issues == () and fine.total_data_files == 4812
+
+
+def test_no_such_key_is_an_issue_on_that_table(glue, s3):
+    expect_get_object(s3[1], error="NoSuchKey")
+    catalog = scan_with_metadata(glue, s3, [iceberg("example_table")])
+    assert catalog.tables[0].collect_issues == (
+        CollectIssue("GetObject", "NoSuchKey", "example_db.example_table"),
+    )
+
+
+def test_missing_metadata_location_is_an_issue(glue, s3):
+    catalog = scan_with_metadata(glue, s3, [iceberg("example_table", location=None)])
+    assert catalog.tables[0].collect_issues == (
+        CollectIssue("ReadTableMetadata", "NoMetadataLocation", "example_db.example_table"),
+    )
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        f"s3a://{LAKE}/x/metadata/1.metadata.json",
+        f"s3://{LAKE}/x/metadata/1.avro",
+        "gs://example-lake-bucket/x/metadata/1.metadata.json",
+        f"s3://{LAKE}",
+    ],
+)
+def test_unsupported_metadata_key_is_an_issue_not_a_violation(glue, s3, location):
+    catalog = scan_with_metadata(glue, s3, [iceberg("example_table", location)])
+    assert catalog.tables[0].collect_issues == (
+        CollectIssue("ReadTableMetadata", "UnsupportedLocation", "example_db.example_table"),
+    )
+
+
+@pytest.mark.parametrize(
+    "raw, code",
+    [(b"not json", "InvalidMetadata"), (b"x" * 11, "MetadataTooLarge")],
+)
+def test_content_errors_become_read_table_metadata_issues(glue, s3, monkeypatch, raw, code):
+    monkeypatch.setattr(collector, "METADATA_CAP", 10)
+    expect_get_object(s3[1], body(raw))
+    catalog = scan_with_metadata(glue, s3, [iceberg("example_table")])
+    assert catalog.tables[0].collect_issues == (
+        CollectIssue("ReadTableMetadata", code, "example_db.example_table"),
+    )
+
+
+def test_missing_summary_metrics_is_an_issue(glue, s3):
+    summary = {"operation": "append"}
+    expect_get_object(s3[1], body(metadata_body(summary)))
+    catalog = scan_with_metadata(glue, s3, [iceberg("example_table")])
+    assert catalog.tables[0].collect_issues == (
+        CollectIssue("ReadTableMetadata", "SummaryMetricsMissing", "example_db.example_table"),
+    )
+
+
+def test_head_bucket_violation_is_bucket_region_unresolved(glue, s3, monkeypatch):
+    def cross_region(**kwargs):
+        raise collector.ReadOnlyViolation("operation HeadBucket is not allowed")
+
+    monkeypatch.setattr(s3[0], "get_object", cross_region)
+    catalog = scan_with_metadata(glue, s3, [iceberg("example_table")])
+    assert catalog.tables[0].collect_issues == (
+        CollectIssue("GetObject", "BucketRegionUnresolved", "example_db.example_table"),
+    )
+
+
+def test_any_other_guard_violation_still_aborts(glue, s3, monkeypatch):
+    def forbidden(**kwargs):
+        raise collector.ReadOnlyViolation("operation PutObject is not allowed")
+
+    monkeypatch.setattr(s3[0], "get_object", forbidden)
+    with pytest.raises(collector.ReadOnlyViolation):
+        scan_with_metadata(glue, s3, [iceberg("example_table")])

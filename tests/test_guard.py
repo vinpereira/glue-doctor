@@ -3,6 +3,7 @@ import pytest
 
 from glue_doctor.collector import (
     S3_ALLOWED_OPERATIONS,
+    S3_KEY_SUFFIXES,
     ReadOnlyViolation,
     install_read_only_guard,
 )
@@ -44,7 +45,9 @@ def guarded_s3():
     client = boto3.client(
         "s3", region_name="eu-central-1", aws_access_key_id="t", aws_secret_access_key="t"
     )
-    install_read_only_guard(client, service="s3", allowed=S3_ALLOWED_OPERATIONS)
+    install_read_only_guard(
+        client, service="s3", allowed=S3_ALLOWED_OPERATIONS, key_suffixes=S3_KEY_SUFFIXES
+    )
     return client
 
 
@@ -70,6 +73,28 @@ _PUT_CONFIGURATION = {
 def test_s3_guard_blocks_everything_but_lifecycle_reads(guarded_s3, call, operation):
     with pytest.raises(ReadOnlyViolation, match=operation):
         call(guarded_s3)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "x/metadata/1.metadata.json",
+        "x/metadata/1.gz.metadata.json",
+        "x/metadata/1.metadata.json.gz",
+    ],
+)
+def test_s3_guard_allows_get_object_on_metadata_keys(guarded_s3, key):
+    from botocore.stub import Stubber
+
+    with Stubber(guarded_s3) as stub:
+        stub.add_response("get_object", {"Body": b""}, {"Bucket": "example-lake", "Key": key})
+        assert guarded_s3.get_object(Bucket="example-lake", Key=key)
+
+
+@pytest.mark.parametrize("key", ["x/data/00001.parquet", "x/metadata/snap-1.avro", "metadata.json"])
+def test_s3_guard_blocks_get_object_on_other_keys(guarded_s3, key):
+    with pytest.raises(ReadOnlyViolation, match="GetObject"):
+        guarded_s3.get_object(Bucket="example-lake", Key=key)
 
 
 def test_the_s3_guard_does_not_affect_the_glue_guard(guarded_glue):
