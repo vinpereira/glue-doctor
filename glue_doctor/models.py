@@ -135,6 +135,14 @@ class JobAlerts:
 
 
 @dataclass(frozen=True)
+class AlertScope:
+    """Account-level failures while reading the alert sources, reported once and not per job."""
+
+    collect_issues: tuple[CollectIssue, ...]
+    resource: str = "alerts"
+
+
+@dataclass(frozen=True)
 class JobSnapshot:
     name: str
     command: str

@@ -1,4 +1,7 @@
-"""The only module that talks to AWS. Everything it returns is plain, immutable data."""
+"""AWS clients, their read-only guard and most reads. Everything returned is immutable data.
+
+The reads of the failure alert sources are in `alert_sources.py`, through the same clients.
+"""
 
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -40,6 +43,9 @@ ALLOWED_OPERATIONS = frozenset(
 S3_ALLOWED_OPERATIONS = frozenset({"GetBucketLifecycleConfiguration", "GetObject"})
 # GetObject is the only way to read a table's metadata file; it never reads anything else.
 S3_KEY_SUFFIXES = {"GetObject": METADATA_SUFFIXES}
+EVENTS_ALLOWED_OPERATIONS = frozenset({"ListRules", "ListTargetsByRule"})
+CLOUDWATCH_ALLOWED_OPERATIONS = frozenset({"DescribeAlarms"})
+STEPFUNCTIONS_ALLOWED_OPERATIONS = frozenset({"ListStateMachines", "DescribeStateMachine"})
 METADATA_CAP = 64 * 1024 * 1024  # bytes read from one metadata file, raw and decompressed
 
 # Glue-defined special arguments. User-defined arguments never enter a snapshot, so they cannot
@@ -77,6 +83,9 @@ class AwsContext:
     region: str
     account_id: str | None
     s3: Any = None
+    events: Any = None
+    cloudwatch: Any = None
+    stepfunctions: Any = None
 
 
 def _describe(exc: Exception) -> str:
@@ -133,10 +142,25 @@ def connect(profile: str | None, region: str | None) -> AwsContext:
         install_read_only_guard(
             s3, service="s3", allowed=S3_ALLOWED_OPERATIONS, key_suffixes=S3_KEY_SUFFIXES
         )
+        # The guard is registered under botocore's service ID, which is not always the client name.
+        events = session.client("events", config=_BOTO_CONFIG)
+        install_read_only_guard(events, "eventbridge", EVENTS_ALLOWED_OPERATIONS)
+        cloudwatch = session.client("cloudwatch", config=_BOTO_CONFIG)
+        install_read_only_guard(cloudwatch, "cloudwatch", CLOUDWATCH_ALLOWED_OPERATIONS)
+        stepfunctions = session.client("stepfunctions", config=_BOTO_CONFIG)
+        install_read_only_guard(stepfunctions, "sfn", STEPFUNCTIONS_ALLOWED_OPERATIONS)
         account_id = account_id_of(session.client("sts"))
     except (BotoCoreError, ValueError) as exc:  # e.g. ProfileNotFound or an invalid endpoint
         raise AuditAborted(_describe(exc)) from exc
-    return AwsContext(client=glue, region=region_name, account_id=account_id, s3=s3)
+    return AwsContext(
+        client=glue,
+        region=region_name,
+        account_id=account_id,
+        s3=s3,
+        events=events,
+        cloudwatch=cloudwatch,
+        stepfunctions=stepfunctions,
+    )
 
 
 def build_snapshot(raw: dict[str, Any]) -> JobSnapshot:

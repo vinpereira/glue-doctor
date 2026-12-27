@@ -170,7 +170,11 @@ the flag nor the file sets it.
 `glue:BatchGetTableOptimizer`, `glue:ListTableOptimizerRuns` and `s3:GetLifecycleConfiguration`
 (plus `sts:GetCallerIdentity`, which needs no permission). The S3 call reads the lifecycle
 configuration of each bucket that holds Spark UI event logs. Unless you enable
-`iceberg-small-files` (see below), the tool never lists or reads objects. A minimal policy:
+`iceberg-small-files` (see below), the tool never lists or reads objects.
+
+To find out which job failures reach an alert, it also calls `events:ListRules`,
+`events:ListTargetsByRule`, `cloudwatch:DescribeAlarms`, `states:ListStateMachines` and
+`states:DescribeStateMachine`. A minimal policy:
 
 ```json
 {
@@ -192,10 +196,34 @@ configuration of each bucket that holds Spark UI event logs. Unless you enable
       "Effect": "Allow",
       "Action": "s3:GetLifecycleConfiguration",
       "Resource": "arn:aws:s3:::example-event-logs-bucket"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "events:ListRules",
+        "cloudwatch:DescribeAlarms",
+        "states:ListStateMachines"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "events:ListTargetsByRule",
+      "Resource": "arn:aws:events:*:123456789012:rule/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "states:DescribeStateMachine",
+      "Resource": "arn:aws:states:*:123456789012:stateMachine:*"
     }
   ]
 }
 ```
+
+Replace `123456789012` with your account ID. `cloudwatch:DescribeAlarms` needs `*`: with a narrower
+resource the API does not return composite alarms. A state machine definition encrypted with a
+customer managed key also needs `kms:Decrypt` on that key. Of a definition, the tool keeps only the
+names of the Glue jobs it runs.
 
 If you do not want to grant the S3 permission, disable the check; no S3 call is then made:
 
