@@ -15,8 +15,10 @@ class CheckSpec:
     `needs_event_log_lifecycle=True` make the collector read the S3 lifecycle configuration
     of each Spark UI event-log bucket. Checks with `needs_catalog=True` make it scan the Data
     Catalog, and `subject` says which snapshots the check runs on. Checks with
-    `needs_table_metadata=True` also make it read each Iceberg table's metadata file from S3;
-    a check with `enabled_by_default=False` runs only when its config enables it.
+    `needs_table_metadata=True` also make it read each Iceberg table's metadata file from S3.
+    Checks with `needs_alerts=True` make it read the EventBridge rules, CloudWatch alarms and
+    state machines that may alert on a failed job. A check with `enabled_by_default=False` runs
+    only when its config enables it.
     """
 
     id: str
@@ -28,5 +30,6 @@ class CheckSpec:
     needs_event_log_lifecycle: bool = False
     needs_catalog: bool = False
     needs_table_metadata: bool = False
+    needs_alerts: bool = False
     enabled_by_default: bool = True
     subject: str = "job"  # "job", "optimizer", "table" or "any" (every kind, collect-error)

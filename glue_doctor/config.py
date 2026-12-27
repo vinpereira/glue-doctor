@@ -14,7 +14,7 @@ DEFAULT_CONFIG_NAME = "glue-doctor.toml"
 
 _TOP_KEYS = {"fail_on", "region", "profile", "jobs", "catalog", "checks", "suppress"}
 _SEVERITIES = [s.value for s in Severity]
-RESOURCE_TYPES = ("job", "table", "catalog")
+RESOURCE_TYPES = ("job", "table", "catalog", "account")
 
 
 class ConfigError(Exception):
@@ -292,6 +292,19 @@ def needs_table_metadata(config: Config) -> bool:
         settings.enabled and REGISTRY[check_id].needs_table_metadata
         for check_id, settings in config.checks.items()
     )
+
+
+def needs_alerts(config: Config) -> bool:
+    """Whether the collector must read the sources that may alert on a failed job."""
+    return any(
+        settings.enabled and REGISTRY[check_id].needs_alerts
+        for check_id, settings in config.checks.items()
+    )
+
+
+def alert_step_functions(config: Config) -> bool:
+    """Whether state machines count as alerts; applies to both alert checks, even if one is off."""
+    return config.checks["missing-failure-alarm"].params.step_functions
 
 
 def optimizer_min_failures(config: Config) -> int:

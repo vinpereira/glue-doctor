@@ -5,13 +5,16 @@ from pathlib import Path
 import click
 
 from glue_doctor import __version__
+from glue_doctor.alert_sources import attach_alerts
 from glue_doctor.checks import REGISTRY
 from glue_doctor.collector import AuditAborted, collect_catalog, collect_snapshots, connect
 from glue_doctor.config import (
     FAIL_ON_CHOICES,
     ConfigError,
+    alert_step_functions,
     discover_config_path,
     load_config,
+    needs_alerts,
     needs_catalog,
     needs_event_log_lifecycle,
     needs_table_metadata,
@@ -116,6 +119,11 @@ def _run_audit(config_path, region, profile, fmt, fail_on, jobs, no_catalog) -> 
     except AuditAborted as exc:
         click.echo(f"Error: {exc}", err=True)
         return 3
+    alerts = None
+    if snapshots and needs_alerts(config):
+        snapshots, alerts = attach_alerts(
+            aws, snapshots, step_functions=alert_step_functions(config)
+        )
     catalog = None
     if needs_catalog(config) and not no_catalog:
         catalog = collect_catalog(
@@ -130,7 +138,7 @@ def _run_audit(config_path, region, profile, fmt, fail_on, jobs, no_catalog) -> 
             "Warning: no jobs were audited; check --job/include patterns and the region",
             err=True,
         )
-    result = run_checks(snapshots, config, date.today(), catalog=catalog)
+    result = run_checks(snapshots, config, date.today(), catalog=catalog, alerts=alerts)
     for warning in result.warnings:
         click.echo(f"Warning: {warning}", err=True)
     code = exit_code_for(result.findings, config.fail_on)

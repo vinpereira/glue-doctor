@@ -6,9 +6,11 @@ import pytest
 from glue_doctor.checks import REGISTRY
 from glue_doctor.config import (
     ConfigError,
+    alert_step_functions,
     default_config,
     discover_config_path,
     load_config,
+    needs_alerts,
     needs_catalog,
     needs_event_log_lifecycle,
     needs_table_metadata,
@@ -130,6 +132,14 @@ def test_suppression_accepts_a_resource_type():
     assert cfg.suppressions[0].resource_type == "catalog"
 
 
+def test_suppression_accepts_the_account_resource_type():
+    cfg = parse(
+        '[[suppress]]\ncheck = "collect-error"\nresource = "alerts"\n'
+        'resource_type = "account"\nreason = "known"'
+    )
+    assert cfg.suppressions[0].resource_type == "account"
+
+
 def test_suppression_without_resource_type_matches_any_type():
     cfg = parse('[[suppress]]\ncheck = "collect-error"\nreason = "known"')
     assert cfg.suppressions[0].resource_type is None
@@ -138,7 +148,7 @@ def test_suppression_without_resource_type_matches_any_type():
 @pytest.mark.parametrize("value", ['"bucket"', "3", '""'])
 def test_invalid_resource_type_is_a_config_error(value):
     text = f'[[suppress]]\ncheck = "collect-error"\nresource_type = {value}\nreason = "x"'
-    with pytest.raises(ConfigError, match="resource_type.*job, table, catalog"):
+    with pytest.raises(ConfigError, match="resource_type.*job, table, catalog, account"):
         parse(text)
 
 
@@ -309,3 +319,30 @@ def test_needs_catalog_and_min_failures():
 def test_optimizer_check_parameters_are_validated(body, fragment):
     with pytest.raises(ConfigError, match=fragment):
         parse(f"[checks.iceberg-optimizer-suspended]\n{body}")
+
+
+def test_step_functions_defaults_to_true_and_can_be_disabled():
+    assert alert_step_functions(default_config()) is True
+    off = parse("[checks.missing-failure-alarm]\nstep_functions = false")
+    assert off.checks["missing-failure-alarm"].params.step_functions is False
+    assert alert_step_functions(off) is False
+
+
+def test_step_functions_applies_even_when_its_check_is_disabled():
+    cfg = parse("[checks.missing-failure-alarm]\nenabled = false\nstep_functions = false")
+    assert needs_alerts(cfg) is True
+    assert alert_step_functions(cfg) is False
+
+
+def test_step_functions_must_be_a_boolean():
+    with pytest.raises(ConfigError, match="step_functions: expected a boolean"):
+        parse('[checks.missing-failure-alarm]\nstep_functions = "yes"')
+
+
+def test_needs_alerts_while_either_check_is_enabled():
+    no_missing = "[checks.missing-failure-alarm]\nenabled = false\n"
+    no_silent = "[checks.failure-alarm-no-data]\nenabled = false\n"
+    assert needs_alerts(default_config()) is True
+    assert needs_alerts(parse(no_missing)) is True
+    assert needs_alerts(parse(no_silent)) is True
+    assert needs_alerts(parse(no_missing + no_silent)) is False

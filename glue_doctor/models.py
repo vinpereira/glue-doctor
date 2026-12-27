@@ -160,8 +160,8 @@ class JobSnapshot:
 class Finding:
     check_id: str
     severity: Severity
-    resource_type: str  # "job", "table" or "catalog"
-    resource: str  # a job name, "database.table", or "catalog" / a database name
+    resource_type: str  # "job", "table", "catalog" or "account"
+    resource: str  # a job name, "database.table", "catalog" / a database name, or "alerts"
     message: str
     remediation: str
     evidence: dict[str, Any] = field(default_factory=dict)

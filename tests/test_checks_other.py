@@ -4,7 +4,7 @@ from glue_doctor.checks import REGISTRY
 from glue_doctor.checks.collect_error import NoParams, check_collect_error
 from glue_doctor.checks.observability import FLAGS, ObservabilityParams, check_observability
 from glue_doctor.checks.version import VersionParams, check_version
-from glue_doctor.models import CatalogScope, CollectIssue, Severity
+from glue_doctor.models import AlertScope, CatalogScope, CollectIssue, Severity
 from tests.factories import make_job, make_optimizer, make_table_files
 
 # --- glue-version ---------------------------------------------------------
@@ -246,6 +246,58 @@ def test_collect_error_without_a_target_has_no_target_key():
     assert "target" not in finding.evidence
 
 
+def test_alert_scope_is_an_account_resource():
+    issue = CollectIssue("ListRules", "AccessDeniedException")
+    [finding] = check_collect_error(AlertScope((issue,)), NoParams())
+    assert (finding.resource_type, finding.resource) == ("account", "alerts")
+    assert finding.evidence == {"operation": "ListRules", "error_code": "AccessDeniedException"}
+
+
+_EVENTS = "events:ListRules and events:ListTargetsByRule"
+_STATES = "states:ListStateMachines and states:DescribeStateMachine"
+
+
+@pytest.mark.parametrize(
+    "operation, code, fragments",
+    [
+        ("ListRules", "AccessDeniedException", (_EVENTS,)),
+        ("ListTargetsByRule", "AccessDeniedException", (_EVENTS,)),
+        ("DescribeAlarms", "AccessDenied", ("cloudwatch:DescribeAlarms",)),
+        ("ListStateMachines", "AccessDeniedException", (_STATES, "step_functions = false")),
+        ("DescribeStateMachine", "AccessDeniedException", (_STATES, "step_functions = false")),
+        (
+            "DescribeStateMachine",
+            "KmsAccessDeniedException",
+            ("kms:Decrypt", "step_functions = false"),
+        ),
+        ("ReadEventPattern", "UnsupportedPattern", ("event pattern",)),
+        ("ReadAlarm", "UnsupportedAlarm", ("Metrics Insights",)),
+        ("AlertScan", "KeyError", ("alert scan",)),
+    ],
+)
+def test_alert_hints(operation, code, fragments):
+    [finding] = check_collect_error(AlertScope((CollectIssue(operation, code),)), NoParams())
+    assert all(fragment in finding.remediation for fragment in fragments)
+
+
+@pytest.mark.parametrize(
+    "operation, code",
+    [("ListRules", "AccessDeniedException"), ("DescribeAlarms", "AccessDenied")],
+)
+def test_alert_denial_hints_name_both_checks(operation, code):
+    [finding] = check_collect_error(AlertScope((CollectIssue(operation, code),)), NoParams())
+    assert "[checks.missing-failure-alarm]" in finding.remediation
+    assert "[checks.failure-alarm-no-data]" in finding.remediation
+    assert "enabled = false" in finding.remediation
+
+
+def test_alert_permission_hints_are_only_for_denials():
+    for operation in ("ListRules", "DescribeAlarms", "DescribeStateMachine"):
+        issue = CollectIssue(operation, "ThrottlingException")
+        [finding] = check_collect_error(AlertScope((issue,)), NoParams())
+        assert "Grant the missing read permission or retry" in finding.remediation
+
+
 # --- registry -------------------------------------------------------------
 
 
@@ -255,6 +307,8 @@ def test_registry_order_and_contents():
         "timeout-too-tight",
         "glue-version",
         "observability-off",
+        "missing-failure-alarm",
+        "failure-alarm-no-data",
         "spark-ui-no-lifecycle",
         "iceberg-optimizer-suspended",
         "iceberg-small-files",
@@ -273,6 +327,10 @@ def test_registry_order_and_contents():
     }
     assert {s.id for s in REGISTRY.values() if s.needs_table_metadata} == {"iceberg-small-files"}
     assert {s.id for s in REGISTRY.values() if not s.enabled_by_default} == {"iceberg-small-files"}
+    assert {s.id for s in REGISTRY.values() if s.needs_alerts} == {
+        "missing-failure-alarm",
+        "failure-alarm-no-data",
+    }
     subjects = {s.id: s.subject for s in REGISTRY.values()}
     assert subjects["iceberg-optimizer-suspended"] == "optimizer"
     assert subjects["iceberg-small-files"] == "table"

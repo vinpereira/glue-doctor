@@ -1,5 +1,6 @@
 from glue_doctor.checks.base import CheckSpec
 from glue_doctor.checks.collect_error import COLLECT_ERROR
+from glue_doctor.checks.failure_alarm import FAILURE_ALARM_NO_DATA, MISSING_FAILURE_ALARM
 from glue_doctor.checks.iceberg_optimizer import ICEBERG_OPTIMIZER_SUSPENDED
 from glue_doctor.checks.iceberg_small_files import ICEBERG_SMALL_FILES
 from glue_doctor.checks.observability import OBSERVABILITY_OFF
@@ -14,6 +15,8 @@ REGISTRY: dict[str, CheckSpec] = {
         TIMEOUT_TOO_TIGHT,
         GLUE_VERSION,
         OBSERVABILITY_OFF,
+        MISSING_FAILURE_ALARM,
+        FAILURE_ALARM_NO_DATA,
         SPARK_UI_NO_LIFECYCLE,
         ICEBERG_OPTIMIZER_SUSPENDED,
         ICEBERG_SMALL_FILES,

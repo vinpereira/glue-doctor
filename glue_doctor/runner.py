@@ -6,7 +6,7 @@ from datetime import date
 
 from glue_doctor.checks import REGISTRY
 from glue_doctor.config import Config, Suppression
-from glue_doctor.models import CatalogSnapshot, Finding, JobSnapshot, Severity
+from glue_doctor.models import AlertScope, CatalogSnapshot, Finding, JobSnapshot, Severity
 
 
 @dataclass(frozen=True)
@@ -47,7 +47,7 @@ def _identity(finding: Finding) -> tuple:
     )
 
 
-def _subjects(spec, snapshots, catalog):
+def _subjects(spec, snapshots, catalog, alerts):
     optimizers = list(catalog.optimizers) if catalog else []
     tables = list(catalog.tables) if catalog else []
     scopes = list(catalog.scopes) if catalog else []
@@ -57,6 +57,8 @@ def _subjects(spec, snapshots, catalog):
         return optimizers
     if spec.subject == "table":
         return tables
+    if alerts:
+        scopes.append(alerts)
     return [*snapshots, *optimizers, *tables, *scopes]  # "any": collect-error
 
 
@@ -65,6 +67,7 @@ def run_checks(
     config: Config,
     today: date,
     catalog: CatalogSnapshot | None = None,
+    alerts: AlertScope | None = None,
 ) -> AuditResult:
     findings: list[Finding] = []
     suppressed: list[SuppressedFinding] = []
@@ -75,7 +78,7 @@ def run_checks(
         settings = config.checks[check_id]
         if not settings.enabled:
             continue
-        for subject in _subjects(spec, snapshots, catalog):
+        for subject in _subjects(spec, snapshots, catalog, alerts):
             for finding in spec.run(subject, settings.params):
                 if settings.severity is not None:
                     finding = replace(finding, severity=settings.severity)
