@@ -207,10 +207,19 @@ def test_table_has_no_color_codes_when_no_color_is_set():
 def test_findings_carry_the_resource_type():
     table = finding(resource="example_db.example_table", resource_type="table", check="x-check")
     catalog = finding(resource="catalog", resource_type="catalog", check="collect-error")
+    account = finding(resource="alerts", resource_type="account", check="collect-error")
     report = build_report(
-        result([finding(), table, catalog]), region="eu-central-1", account_id=None, exit_code=1
+        result([finding(), table, catalog, account]),
+        region="eu-central-1",
+        account_id=None,
+        exit_code=1,
     )
-    assert [f["resource_type"] for f in report["findings"]] == ["job", "table", "catalog"]
+    assert [f["resource_type"] for f in report["findings"]] == [
+        "job",
+        "table",
+        "catalog",
+        "account",
+    ]
     jsonschema.validate(report, schema())
 
 

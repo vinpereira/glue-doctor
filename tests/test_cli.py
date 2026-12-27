@@ -2,7 +2,9 @@ import json
 import subprocess
 import sys
 import textwrap
+from importlib import resources
 
+import jsonschema
 import pytest
 from click.testing import CliRunner
 
@@ -11,10 +13,12 @@ from glue_doctor.checks import REGISTRY
 from glue_doctor.cli import cli
 from glue_doctor.collector import AuditAborted, AwsContext, ReadOnlyViolation
 from glue_doctor.models import (
+    AlertScope,
     CatalogScope,
     CatalogSnapshot,
     CollectIssue,
     EventLogs,
+    JobAlerts,
     LifecycleRule,
 )
 from tests.factories import make_job, make_optimizer, make_table_files
@@ -22,8 +26,8 @@ from tests.factories import make_job, make_optimizer, make_table_files
 
 @pytest.fixture
 def fake_aws(monkeypatch):
-    def install(snapshots, catalog=None):
-        seen = {"catalog_called": False}
+    def install(snapshots, catalog=None, alert_scope=None):
+        seen = {"catalog_called": False, "alert_calls": []}
 
         def fake_connect(profile, region):
             seen["profile"], seen["region"] = profile, region
@@ -44,6 +48,11 @@ def fake_aws(monkeypatch):
             seen["catalog_called"] = True
             return catalog or CatalogSnapshot((), (), 0)
 
+        def fake_alerts(aws, snapshots, step_functions=True):
+            seen["alert_calls"].append((aws.region, [s.name for s in snapshots], step_functions))
+            return snapshots, alert_scope
+
+        monkeypatch.setattr(cli_module, "attach_alerts", fake_alerts)
         monkeypatch.setattr(cli_module, "connect", fake_connect)
         monkeypatch.setattr(cli_module, "collect_snapshots", fake_collect)
         monkeypatch.setattr(cli_module, "collect_catalog", fake_catalog)
@@ -60,6 +69,11 @@ def empty_cwd(tmp_path, monkeypatch):
 
 def audit(*args):
     return CliRunner().invoke(cli, ["audit", *args])
+
+
+def assert_schema_valid(report):
+    text = (resources.files("glue_doctor") / "schemas" / "report-v2.json").read_text("utf-8")
+    jsonschema.validate(report, json.loads(text))
 
 
 def noisy():
@@ -235,6 +249,8 @@ def test_help_lists_every_check_without_credentials():
         "timeout-too-tight",
         "glue-version",
         "observability-off",
+        "missing-failure-alarm",
+        "failure-alarm-no-data",
         "spark-ui-no-lifecycle",
         "iceberg-optimizer-suspended",
         "collect-error",
@@ -390,8 +406,6 @@ def test_no_catalog_skips_the_metadata_read_too(fake_aws, tmp_path):
 
 
 def test_small_files_finding_flows_into_a_schema_valid_report(fake_aws, tmp_path):
-    import jsonschema
-
     fake_aws([], catalog=CatalogSnapshot((), (), 1, (make_table_files(),)))
     (tmp_path / "glue-doctor.toml").write_text("[checks.iceberg-small-files]\nenabled = true\n")
     result = audit("--format", "json")
@@ -399,10 +413,7 @@ def test_small_files_finding_flows_into_a_schema_valid_report(fake_aws, tmp_path
     report = json.loads(result.stdout)
     [finding] = report["findings"]
     assert finding["check_id"] == "iceberg-small-files" and finding["resource_type"] == "table"
-    from importlib import resources
-
-    text = (resources.files("glue_doctor") / "schemas" / "report-v2.json").read_text("utf-8")
-    jsonschema.validate(report, json.loads(text))
+    assert_schema_valid(report)
 
 
 def test_help_lists_small_files_as_disabled_by_default():
@@ -465,3 +476,62 @@ def test_catalog_section_filters_databases_and_min_failures_is_passed(fake_aws, 
     audit()
     assert seen["database_filter"]("prod_sales") and not seen["database_filter"]("dev_sales")
     assert seen["min_failures"] == 3
+
+
+def test_alerts_are_read_by_default_for_the_selected_jobs(fake_aws):
+    seen = fake_aws([make_job(runs=())])
+    assert audit().exit_code == 0
+    assert seen["alert_calls"] == [("eu-central-1", ["example-job"], True)]
+
+
+def test_step_functions_setting_reaches_the_alert_collection(fake_aws, tmp_path):
+    seen = fake_aws([make_job(runs=())])
+    (tmp_path / "glue-doctor.toml").write_text(
+        "[checks.missing-failure-alarm]\nstep_functions = false\n"
+    )
+    audit()
+    assert seen["alert_calls"] == [("eu-central-1", ["example-job"], False)]
+
+
+def test_alerts_are_not_read_with_both_checks_off(fake_aws, tmp_path):
+    seen = fake_aws([make_job(runs=())])
+    (tmp_path / "glue-doctor.toml").write_text(
+        "[checks.missing-failure-alarm]\nenabled = false\n"
+        "[checks.failure-alarm-no-data]\nenabled = false\n"
+    )
+    assert audit().exit_code == 0
+    assert seen["alert_calls"] == []
+
+
+def test_alerts_are_not_read_without_jobs(fake_aws):
+    seen = fake_aws([])
+    assert audit().exit_code == 0
+    assert seen["alert_calls"] == []
+
+
+def test_alert_denial_fails_the_audit_as_an_account_finding(fake_aws):
+    scope = AlertScope((CollectIssue("DescribeAlarms", "AccessDenied"),))
+    fake_aws([make_job(runs=())], alert_scope=scope)
+    result = audit("--format", "json")
+    assert result.exit_code == 1
+    report = json.loads(result.stdout)
+    [finding] = report["findings"]
+    assert (finding["check_id"], finding["resource_type"], finding["resource"]) == (
+        "collect-error",
+        "account",
+        "alerts",
+    )
+    assert "cloudwatch:DescribeAlarms" in finding["remediation"]
+    assert_schema_valid(report)
+
+
+def test_silent_alarm_flows_into_a_schema_valid_report(fake_aws):
+    alerts = JobAlerts(silent_alarms=("example-alarm",), silent_reason="metrics-off")
+    fake_aws([make_job(runs=(), alerts=alerts)])
+    result = audit("--format", "json")
+    assert result.exit_code == 1
+    report = json.loads(result.stdout)
+    [finding] = report["findings"]
+    assert finding["check_id"] == "failure-alarm-no-data"
+    assert finding["evidence"]["alarms"] == ["example-alarm"]
+    assert_schema_valid(report)

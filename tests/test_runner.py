@@ -5,7 +5,15 @@ import pytest
 
 from glue_doctor.checks import REGISTRY
 from glue_doctor.config import default_config, parse_config
-from glue_doctor.models import CatalogScope, CatalogSnapshot, CollectIssue, Finding, Severity
+from glue_doctor.models import (
+    AlertScope,
+    CatalogScope,
+    CatalogSnapshot,
+    CollectIssue,
+    Finding,
+    JobAlerts,
+    Severity,
+)
 from glue_doctor.runner import exit_code_for, run_checks
 from tests.factories import make_job, make_optimizer, make_table_files
 
@@ -221,3 +229,38 @@ def test_optimizer_findings_can_be_suppressed_by_resource_glob():
     )
     result = run_checks([], config, TODAY, catalog=CatalogSnapshot((broken,), (), 1))
     assert result.findings == () and len(result.suppressed) == 1
+
+
+DENIED_RULES = AlertScope((CollectIssue("ListRules", "AccessDeniedException"),))
+
+
+def test_alert_scope_becomes_a_collect_error():
+    result = run_checks([make_job(runs=())], default_config(), TODAY, alerts=DENIED_RULES)
+    [finding] = result.findings
+    assert (finding.check_id, finding.resource_type, finding.resource) == (
+        "collect-error",
+        "account",
+        "alerts",
+    )
+
+
+def test_alert_scope_can_be_suppressed_by_resource_type():
+    config = cfg(
+        '[[suppress]]\ncheck = "collect-error"\nresource_type = "account"\nreason = "known"'
+    )
+    result = run_checks([], config, TODAY, alerts=DENIED_RULES)
+    assert result.findings == () and len(result.suppressed) == 1
+
+
+def test_alert_scope_reaches_no_other_check():
+    # every other check stays enabled: one that received the scope would crash or report it
+    config = cfg(
+        "[checks.collect-error]\nenabled = false\n[checks.iceberg-small-files]\nenabled = true"
+    )
+    assert run_checks([], config, TODAY, alerts=DENIED_RULES).findings == ()
+
+
+def test_disabling_no_data_does_not_move_the_job_to_missing():
+    alerts = JobAlerts(silent_alarms=("example-alarm",), silent_reason="metrics-off")
+    config = cfg("[checks.failure-alarm-no-data]\nenabled = false")
+    assert run_checks([make_job(runs=(), alerts=alerts)], config, TODAY).findings == ()

@@ -59,7 +59,7 @@
       "properties": {
         "check_id": { "type": "string" },
         "severity": { "enum": ["error", "warning", "info"] },
-        "resource_type": { "enum": ["job", "table", "catalog"] },
+        "resource_type": { "enum": ["job", "table", "catalog", "account"] },
         "resource": { "type": "string" },
         "message": { "type": "string" },
         "remediation": { "type": "string" },

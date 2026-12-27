@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned after v0.4.0. Nothing here is a commitment or has a date, and check IDs are working
+What is planned after v0.5.0. Nothing here is a commitment or has a date, and check IDs are working
 names until released.
 
 Each item keeps three kinds of statements apart:
@@ -12,30 +12,7 @@ Each item keeps three kinds of statements apart:
 
 ## Next
 
-### `missing-failure-alarm`
-
-Idea: report Glue jobs whose failures nobody hears about.
-
-**Verified in the AWS documentation**
-
-- Glue sends `Glue Job State Change` events to EventBridge for `SUCCEEDED`, `FAILED`, `TIMEOUT` and
-  `STOPPED`. The event detail includes `jobName`, `state`, `severity`, `jobRunId` and `message`.
-- Glue job metrics are available in CloudWatch and alarms can be set on any of them. The scenarios
-  the documentation gives are memory, straggling executors and data backlog.
-
-**To validate**
-
-- What counts as coverage: a CloudWatch alarm, an EventBridge rule on `FAILED` / `TIMEOUT`, or both.
-- How a rule is matched to a job: an explicit `jobName` list, a prefix, or one account-wide rule.
-  EventBridge patterns are rich; start with a small supported subset and report the rest as
-  `collect-error`.
-- Whether a rule without targets counts.
-- False positives for jobs orchestrated by Step Functions or Glue workflows, whose failure alarm
-  lives elsewhere. The lesson of `timeout-too-generous` applies: calibrate on a real account first.
-- The permissions to add to the allowlist (`cloudwatch:DescribeAlarms`, `events:ListRules`,
-  `events:ListTargetsByRule`, to be confirmed in the AWS documentation).
-
-Starting with a spike on a real account.
+Not decided yet. The candidates are under [Later](#later).
 
 ## Known gaps in released checks
 
@@ -66,6 +43,14 @@ All of these are ideas to validate, not decisions.
     from the default in a real account.
   - A long snapshot retention (the data prefix holds several times the current snapshot) is not
     reported; it can be intentional (time travel), so it may become an informational check.
+- `missing-failure-alarm` and `failure-alarm-no-data`
+  - The AWS documentation does not say whether a run that ends in `TIMEOUT` increments
+    `glue.error.ALL`, nor which `severity` its event carries. Observing one real timeout would settle
+    both.
+  - CloudWatch log alarms and alarms on custom metrics are not recognised.
+  - Only the default event bus is read; rules on custom buses are not.
+  - An alert on a parent state machine does not count for the state machines it starts.
+  - Metrics Insights alarms are not evaluated; they are reported as a `collect-error`.
 - Timeout checks use the job's current timeout. In a real account about one run in five carried a
   different timeout, mostly from timeouts changed over time; per-run timeouts are not used.
 
@@ -81,6 +66,8 @@ All of these are ideas to validate, not decisions.
 
 ## Done
 
+- 0.5.0: `missing-failure-alarm` and `failure-alarm-no-data` (EventBridge rules, CloudWatch alarms and
+  Step Functions as alert sources), `account` as a `resource_type`.
 - 0.4.0: `iceberg-small-files` (opt-in; reads each Iceberg table's current metadata file),
   `resource_type` in `[[suppress]]`.
 - 0.3.1: catalog scan hardening, clearer optimizer messages, `--help` fixes.
