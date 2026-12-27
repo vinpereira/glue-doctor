@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
+### Breaking
+
+- `resource_type` in the JSON report can now be `account`, used by the `collect-error` findings of
+  the account's alert sources (resource `alerts`). `schema_version` stays 2; a consumer that
+  validates reports against its own copy of `report-v2.json` must update that copy.
+
+### Added
+
+- `missing-failure-alarm` check: reports jobs whose failures reach no working alert, that is, no
+  EventBridge rule, CloudWatch alarm on `glue.error.ALL`, or state machine with a failure alert
+  covers them. `warning` when `FAILED` is uncovered, `info` when only `TIMEOUT` is. An alert that
+  exists but does not work (disabled, no targets, no action) is named in the message.
+- `failure-alarm-no-data` check: reports jobs whose alarm on `glue.error.ALL` can never receive data
+  (`metrics-off`, `not-spark`, `glue-version` or `dimensions` in the evidence). `warning`, or `info`
+  when another alert covers the job's failures.
+- `[checks.missing-failure-alarm] step_functions` (default `true`): set it to `false` to make no Step
+  Functions call and not count state machines as alerts.
+- `account` as a `resource_type` in `[[suppress]]`.
+
+### Changed
+
+- The two checks are enabled by default and need five new permissions: `events:ListRules`,
+  `events:ListTargetsByRule`, `cloudwatch:DescribeAlarms`, `states:ListStateMachines` and
+  `states:DescribeStateMachine` (plus `kms:Decrypt` for state machine definitions encrypted with a
+  customer managed key). After upgrading without them the audit reports a `collect-error` on the
+  account (exit code 1 by default). Grant the permissions, set `step_functions = false` to avoid the
+  `states:` ones, or disable both checks to make none of these calls.
+
 ## [0.4.0] - 2026-11-15
 
 ### Added
