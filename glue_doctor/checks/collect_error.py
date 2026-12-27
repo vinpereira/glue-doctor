@@ -70,6 +70,10 @@ _ALARM_QUERY_HINT = (
     "The alarm uses a Metrics Insights query, which glue-doctor cannot evaluate, so jobs it may "
     "cover were not reported as missing an alert; check the alarm by hand"
 )
+_UNEVALUATED_ALERTS = {
+    "ReadEventPattern": "the EventBridge rule",
+    "ReadAlarm": "the CloudWatch alarm",
+}
 _ALERT_SCAN_HINT = (
     "An unexpected error stopped the alert scan; retry, and report it at "
     "https://github.com/vinpereira/glue-doctor/issues if it persists. "
@@ -110,6 +114,20 @@ def _hint(issue: CollectIssue) -> str:
     return _GENERIC_HINT
 
 
+def _message(issue: CollectIssue) -> str:
+    # The hint is to check this alert by hand, and the table does not print the evidence.
+    alert = _UNEVALUATED_ALERTS.get(issue.operation)
+    if alert is not None and issue.target is not None:
+        return (
+            f"Could not evaluate {alert} {issue.target} ({issue.code}); "
+            "jobs it may cover were not assessed for failure alerts"
+        )
+    return (
+        f"Could not read data for this resource ({issue.operation}: {issue.code}); "
+        "checks that need it were skipped"
+    )
+
+
 def _identify(subject: Subject) -> tuple[str, str]:
     if isinstance(subject, JobSnapshot):
         return "job", subject.name
@@ -133,10 +151,7 @@ def check_collect_error(subject: Subject, params: NoParams) -> list[Finding]:
                 severity=Severity.WARNING,
                 resource_type=resource_type,
                 resource=resource,
-                message=(
-                    f"Could not read data for this resource ({issue.operation}: {issue.code}); "
-                    "checks that need it were skipped"
-                ),
+                message=_message(issue),
                 remediation=_hint(issue),
                 evidence=evidence,
             )

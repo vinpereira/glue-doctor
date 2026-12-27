@@ -298,6 +298,21 @@ def test_alert_permission_hints_are_only_for_denials():
         assert "Grant the missing read permission or retry" in finding.remediation
 
 
+@pytest.mark.parametrize(
+    "operation, code, name",
+    [
+        ("ReadEventPattern", "UnsupportedPattern", "the EventBridge rule example-target"),
+        ("ReadAlarm", "UnsupportedAlarm", "the CloudWatch alarm example-target"),
+    ],
+)
+def test_alert_that_cannot_be_evaluated_is_named_in_the_message(operation, code, name):
+    # The table does not print the evidence, and the hint is to check this alert by hand.
+    issue = CollectIssue(operation, code, "example-target")
+    [finding] = check_collect_error(AlertScope((issue,)), NoParams())
+    assert name in finding.message
+    assert finding.evidence["target"] == "example-target"
+
+
 # --- registry -------------------------------------------------------------
 
 

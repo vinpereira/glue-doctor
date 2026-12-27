@@ -6,7 +6,7 @@ from botocore.stub import Stubber
 from glue_doctor import alert_sources, collector
 from glue_doctor.alert_sources import attach_alerts, glue_jobs_of
 from glue_doctor.collector import ReadOnlyViolation
-from glue_doctor.models import AlertScope, CollectIssue
+from glue_doctor.models import AlertScope, CollectIssue, JobAlerts
 from tests.factories import make_job
 
 REGION = "eu-central-1"
@@ -506,3 +506,45 @@ def test_read_only_violation_surfaces(aws, monkeypatch):
     aws.alarms()
     with pytest.raises(ReadOnlyViolation):
         aws.attach(make_job())
+
+
+NOT_REPLAYED = {"replay-name": [{"exists": False}]}
+
+
+def managed_rule(pattern, **fields):
+    raw = {"Name": "example-rule", "State": "ENABLED", "EventPattern": json.dumps(pattern)}
+    return raw | {"ManagedBy": "example.amazonaws.com"} | fields
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        NOT_REPLAYED,  # an archive of every event
+        {"source": ["aws.glue"]} | NOT_REPLAYED,  # an archive of some events
+        {"account": [ACCOUNT]},  # an AWS feature that listens to the whole bus
+    ],
+)
+def test_managed_rule_of_an_event_bus_feature_is_not_an_alert(aws, pattern):
+    aws.rules(managed_rule(pattern))
+    aws.alarms()
+    [snapshot], scope = aws.attach(make_job(), step_functions=False)
+    assert scope is None
+    assert snapshot.alerts == JobAlerts()
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        # AWS User Notifications alerts through managed rules like this one.
+        managed_rule({"source": ["aws.glue"], "detail-type": ["Glue Job State Change"]}),
+        # The same filters in a rule of the user: any target counts.
+        {k: v for k, v in managed_rule(NOT_REPLAYED).items() if k != "ManagedBy"},
+    ],
+)
+def test_other_rules_still_count_as_alerts(aws, raw):
+    aws.rules(raw)
+    aws.targets("example-rule")
+    aws.alarms()
+    [snapshot], scope = aws.attach(make_job(), step_functions=False)
+    assert scope is None
+    assert snapshot.alerts == JobAlerts(covered=BOTH, covered_by=("eventbridge",))

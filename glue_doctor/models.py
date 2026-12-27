@@ -66,6 +66,7 @@ class EventRule:
     enabled: bool
     pattern: dict[str, Any]
     target_count: int | None = None
+    managed: bool = False  # created by an AWS service, not by the user
 
 
 @dataclass(frozen=True)

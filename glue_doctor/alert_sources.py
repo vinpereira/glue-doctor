@@ -128,6 +128,7 @@ class _Reader:
                         name=raw["Name"],
                         enabled=raw.get("State") != "DISABLED",
                         pattern=json.loads(raw["EventPattern"]),
+                        managed=bool(raw.get("ManagedBy")),
                     )
 
     def _alarms(self) -> Iterator[Alarm]:

@@ -248,7 +248,18 @@ def rules_to_read(rules: Iterable[EventRule], events: Iterable[Mapping[str, Any]
 
 
 def _alerting_rules(rules: Iterable[EventRule]) -> list[EventRule]:
-    return [rule for rule in rules if not rule.name.startswith(_STEP_FUNCTIONS_RULE_PREFIX)]
+    return [rule for rule in rules if not _is_plumbing(rule)]
+
+
+def _is_plumbing(rule: EventRule) -> bool:
+    """Whether an AWS feature created the rule for its own use, so that it alerts nobody.
+
+    Other managed rules do alert: AWS User Notifications works through them.
+    """
+    if rule.name.startswith(_STEP_FUNCTIONS_RULE_PREFIX):
+        return True
+    # Event archives skip replayed events; schema discovery listens to the bus, whatever the source.
+    return rule.managed and ("replay-name" in rule.pattern or "source" not in rule.pattern)
 
 
 # --- coverage of one job --------------------------------------------------

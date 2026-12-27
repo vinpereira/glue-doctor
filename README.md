@@ -69,7 +69,9 @@ observability and Spark UI checks. `glue-doctor audit --help` lists every check.
 What counts as a failure alert for a job:
 
 - An enabled EventBridge rule on the default event bus, with at least one target, whose pattern
-  matches the job's `Glue Job State Change` event for `FAILED` or `TIMEOUT`.
+  matches the job's `Glue Job State Change` event for `FAILED` or `TIMEOUT`. Rules that AWS creates
+  for its own features (event archives, schema discovery, nested Step Functions executions) do not
+  count.
 - A CloudWatch alarm on `glue.error.ALL` for the job that can receive data and has an alarm action,
   or that a composite alarm with an action refers to.
 - A state machine that runs the job with `glue:startJobRun.sync` and has its own failure alert: an

@@ -5,6 +5,7 @@ from moto import mock_aws
 
 from glue_doctor.alert_sources import attach_alerts
 from glue_doctor.collector import connect
+from glue_doctor.models import JobAlerts
 from tests.factories import make_job
 
 REGION = "eu-central-1"
@@ -79,3 +80,19 @@ def test_alert_sources_round_trip_through_moto():
         ("cloudwatch",),
         ("step-functions",),
     ]
+
+
+@mock_aws
+def test_an_event_archive_is_not_an_alert():
+    events = boto3.client("events", region_name=REGION)
+    bus = events.describe_event_bus()["Arn"]
+    events.create_archive(ArchiveName="example-archive", EventSourceArn=bus)
+    pattern = json.dumps({"source": ["aws.glue"]})
+    events.create_archive(
+        ArchiveName="example-glue-archive", EventSourceArn=bus, EventPattern=pattern
+    )
+
+    [snapshot], scope = attach_alerts(connect(None, REGION), [make_job()])
+
+    assert scope is None
+    assert snapshot.alerts == JobAlerts()
