@@ -4,6 +4,7 @@ from enum import StrEnum
 from typing import Any
 
 SPARK_COMMANDS = frozenset({"glueetl", "gluestreaming"})
+ALERT_STATES = ("FAILED", "TIMEOUT")  # the run states a failure alert should cover
 
 
 class Severity(StrEnum):
@@ -58,6 +59,82 @@ class EventLogs:
 
 
 @dataclass(frozen=True)
+class EventRule:
+    """An EventBridge rule. `target_count` is None when its targets were not read."""
+
+    name: str
+    enabled: bool
+    pattern: dict[str, Any]
+    target_count: int | None = None
+
+
+@dataclass(frozen=True)
+class AlarmMetric:
+    namespace: str
+    name: str
+    dimensions: dict[str, str]
+
+
+@dataclass(frozen=True)
+class Alarm:
+    """A CloudWatch metric or composite alarm, reduced to what decides whether it alerts."""
+
+    name: str
+    arn: str
+    actions_enabled: bool
+    has_actions: bool
+    metrics: tuple[AlarmMetric, ...] = ()
+    queries: tuple[str, ...] = ()  # Metrics Insights queries
+    rule: str | None = None  # the AlarmRule of a composite alarm
+
+
+@dataclass(frozen=True)
+class StateMachine:
+    """A state machine and the Glue jobs it runs and waits for."""
+
+    arn: str
+    glue_jobs: frozenset[str]
+
+
+@dataclass(frozen=True)
+class AlertSources:
+    """Everything that may alert on a failure. `complete` is False when a source was not read."""
+
+    region: str
+    account_id: str | None
+    rules: tuple[EventRule, ...] = ()
+    alarms: tuple[Alarm, ...] = ()
+    machines: tuple[StateMachine, ...] = ()
+    complete: bool = True
+
+
+@dataclass(frozen=True)
+class NotCounted:
+    """An alert that watches the job but cannot notify anybody."""
+
+    kind: str  # "rule" or "alarm"
+    name: str
+    reason: str  # disabled, no-targets, no-actions or actions-disabled
+
+
+@dataclass(frozen=True)
+class JobAlerts:
+    """Which ALERT_STATES of one job are alerted on, and which could not be determined.
+
+    `silent_alarms` are failure alarms that can never receive data; they are listed only when no
+    failure alarm of the job works.
+    """
+
+    covered: frozenset[str] = frozenset()
+    covered_by: tuple[str, ...] = ()  # cloudwatch, eventbridge, step-functions
+    undetermined: frozenset[str] = frozenset()
+    silent_alarms: tuple[str, ...] = ()
+    silent_reason: str | None = None  # not-spark, glue-version, dimensions or metrics-off
+    not_counted: tuple[NotCounted, ...] = ()
+    unresolved: tuple[CollectIssue, ...] = ()
+
+
+@dataclass(frozen=True)
 class JobSnapshot:
     name: str
     command: str
@@ -68,6 +145,7 @@ class JobSnapshot:
     runs: tuple[RunSample, ...] | None = None
     collect_issues: tuple[CollectIssue, ...] = ()
     event_logs: EventLogs | None = None
+    alerts: JobAlerts | None = None  # None when the alert sources were not read
 
 
 @dataclass(frozen=True)

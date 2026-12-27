@@ -1,6 +1,12 @@
+from typing import Any
+
 from glue_doctor.models import (
+    Alarm,
+    AlarmMetric,
     CollectIssue,
     EventLogs,
+    EventRule,
+    JobAlerts,
     JobSnapshot,
     OptimizerRun,
     OptimizerSnapshot,
@@ -31,6 +37,7 @@ def make_job(
     runs: list[RunSample] | tuple[RunSample, ...] | None = None,
     collect_issues: tuple[CollectIssue, ...] = (),
     event_logs: EventLogs | None = None,
+    alerts: JobAlerts | None = None,
 ) -> JobSnapshot:
     return JobSnapshot(
         name=name,
@@ -42,7 +49,42 @@ def make_job(
         runs=None if runs is None else tuple(runs),
         collect_issues=collect_issues,
         event_logs=event_logs,
+        alerts=alerts,
     )
+
+
+def make_rule(
+    name: str = "example-rule",
+    enabled: bool = True,
+    pattern: dict[str, Any] | None = None,
+    targets: int | None = 1,
+) -> EventRule:
+    """An EventBridge rule; by default it alerts on every failed or timed-out Glue run."""
+    if pattern is None:
+        pattern = {
+            "source": ["aws.glue"],
+            "detail-type": ["Glue Job State Change"],
+            "detail": {"state": ["FAILED", "TIMEOUT"]},
+        }
+    return EventRule(name=name, enabled=enabled, pattern=pattern, target_count=targets)
+
+
+def make_alarm(name: str = "example-alarm", job: str = "example-job", **overrides: Any) -> Alarm:
+    """A notifying alarm on the job's glue.error.ALL metric; `overrides` replace Alarm fields."""
+    dimensions = {
+        "JobName": job,
+        "JobRunId": "ALL",
+        "Type": "count",
+        "ObservabilityGroup": "error",
+    }
+    fields: dict[str, Any] = {
+        "name": name,
+        "arn": f"arn:aws:cloudwatch:eu-central-1:123456789012:alarm:{name}",
+        "actions_enabled": True,
+        "has_actions": True,
+        "metrics": (AlarmMetric("Glue", "glue.error.ALL", dimensions),),
+    }
+    return Alarm(**(fields | overrides))
 
 
 def make_optimizer(
