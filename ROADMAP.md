@@ -79,7 +79,17 @@ All of these are ideas to validate, not decisions.
 - Orphan files in Iceberg tables: a separate problem, invisible in the metadata file; finding them
   needs a listing of the data bucket, which the tool does not do.
 - Reading Iceberg manifests for exact per-partition file counts.
-- Worker type and count suggestions from job metrics (without hardcoding worker types).
+- Worker type and count suggestions from job metrics (without hardcoding worker types). On hold: a
+  spike on two accounts found nothing worth reporting.
+  - Verified in the AWS documentation: `glue.driver.workerUtilization` needs Glue 4.0 or later and
+    `--enable-observability-metrics`; a standard Spark job needs at least 2 workers.
+  - Observed: about nine tenths of the DPU-hours or more came from jobs already at 2 workers. The only
+    active larger job in each account averaged about 80% utilization, with peaks at 100%.
+  - Observed: the metric seems to count the driver as busy, so it cannot go below 1/N with N workers.
+  - To validate: thresholds. A starting point is more than 2 workers, no auto scaling, utilization
+    below 50% and a floor of idle DPU-hours, suggesting auto scaling instead of a worker count. It
+    would need `cloudwatch:GetMetricData`, a new permission and a paid call. Under-provisioning has no
+    documented threshold.
 - Job bookmarks enabled but unused (needs a reliable signal first).
 - Version checks for Python shell and Ray jobs.
 - Multi-region and multi-account runs; optional `GLUE_DOCTOR_*` environment variables.
