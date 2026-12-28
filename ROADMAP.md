@@ -42,7 +42,7 @@ All of these are ideas to validate, not decisions.
   - Whether `BatchGetTableOptimizer` returns `minInputFiles` explicitly could not be told apart
     from the default in a real account.
   - A long snapshot retention (the data prefix holds several times the current snapshot) is not
-    reported; it can be intentional (time travel), so it may become an informational check.
+    reported; it can be intentional (time travel). See [Later](#later).
 - `missing-failure-alarm` and `failure-alarm-no-data`
   - The AWS documentation does not say whether a run that ends in `TIMEOUT` increments
     `glue.error.ALL`, nor which `severity` its event carries. Observing one real timeout would settle
@@ -56,7 +56,28 @@ All of these are ideas to validate, not decisions.
 
 ## Later
 
-- Snapshot retention as an informational check (retention far beyond what the table needs).
+- Snapshot retention as an informational check (retention far beyond what the table needs). On hold:
+  a spike showed it can be measured exactly, but found no case worth reporting.
+  - Verified in the AWS documentation: the `retention` optimizer keeps 5 days and at least 1 snapshot
+    unless the optimizer or the table sets other values.
+  - Observed: the storage held only by old snapshots can be computed from the metadata file that
+    `iceberg-small-files` already reads, with no new call or permission. With a *root* being a
+    retained snapshot whose parent is absent or no longer retained:
+
+    ```text
+    retained = sum(total-files-size of each root) + sum(added-files-size of every other snapshot)
+    history  = retained - total-files-size of the current snapshot
+    ```
+
+    It matched an S3 listing to the byte in 60 of 82 tables; the other 22 also held files that no
+    retained snapshot accounts for. Summing `removed-files-size` instead gives zero for a table
+    that was replaced, because its snapshots have no parent.
+  - To validate: thresholds. The ratio alone is misleading (tiny tables reach 10 times their current
+    size), so it needs a size floor too; a starting point is history of at least 3 times the current
+    size and at least 10 GiB, as `info` and off by default. Tags and branches were barely present in
+    the spike.
+- Orphan files in Iceberg tables: a separate problem, invisible in the metadata file; finding them
+  needs a listing of the data bucket, which the tool does not do.
 - Reading Iceberg manifests for exact per-partition file counts.
 - Worker type and count suggestions from job metrics (without hardcoding worker types).
 - Job bookmarks enabled but unused (needs a reliable signal first).
